@@ -1,6 +1,6 @@
 # YouTube Control Room
 
-Version 0.118.0 - every video gets its own edit: the AI reads each script and suggests the engine, music, pace, transitions, effects, sound and captions that story needs (never a copy of the last video), and you keep the channel's style, take the suggestion or pick your own; competitor videos are now watched even when Google's Gemini is busy (asked again, then a lower model, then the queue waits), and the storyboard, story map and packaging now get the competitor lessons too.
+Version 0.119.0 - competitor videos are now watched even when the connection drops: Gemini watches in the background and the program checks on it every few seconds, so a dropped line no longer loses the watch, and a Retry collects the answer instead of watching the video twice. Each video shows its real state (waiting, being watched, watched, failed), the Watch button stays off while a queue runs, the Competitors page shows what is happening, what is done and what still waits, and every error says what really happened.
 
 This repository, [hamzaofficial1478-lang/youtube](https://github.com/hamzaofficial1478-lang/youtube), is the program's home: `main` holds the current verified version. The laptop folder (Desktop\YT\youtube) is a working copy that pulls from `main` (`git pull origin main`). Uploading code to GitHub does not run its server.
 

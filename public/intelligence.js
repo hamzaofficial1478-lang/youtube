@@ -166,29 +166,52 @@ function watchTicked(familyId, vision) {
   if (!watchTicks[familyId]) watchTicks[familyId] = new Set(vision.candidates.flatMap(channel => channel.videos.filter(video => video.preTicked).map(video => video.videoId)));
   return watchTicks[familyId];
 }
+// 0.119 (owner 2026-12-05): each video says its real state; waiting and running videos were shown as "watched".
+const WATCH_STATE = {queued: ['waiting to be watched', 'orange'], running: ['being watched now', 'orange'], watched: ['watched', 'green']};
+const watchStateBadge = state => state ? badge(...(WATCH_STATE[state] || ['not watched: reason below', 'gray'])) : '';
+// What the watch queue of this channel is doing: done, now, waiting (in order) and failed, with the live step of the
+// video being watched (owner 2026-12-05: "show what is happening, what is done and what still waits").
+function watchProgress(vision, titleOf) {
+  const watches = vision.watches, count = status => watches.filter(item => item.status === status).length;
+  const waiting = watches.filter(item => item.status === 'queued').sort((a, b) => a.createdAt.localeCompare(b.createdAt)), running = watches.find(item => item.status === 'running');
+  const failed = watches.filter(item => ['failed', 'interrupted', 'quality_failed', 'blocked_budget', 'blocked_quota', 'stale'].includes(item.status)).length;
+  if (!waiting.length && !running) return '';
+  const live = running && (state.live || []).find(item => item.id === running.id);
+  const parts = [[count('watched'), 'watched'], [running ? 1 : 0, 'being watched now'], [waiting.length, 'waiting'], [failed, 'not watched (reasons below)']].filter(([n]) => n).map(([n, label]) => `<b>${n}</b> ${label}`).join(' · ');
+  const total = count('watched') + (running ? 1 : 0) + waiting.length + failed;
+  return `<div class="watch-progress" aria-live="polite"><p>${parts}</p>${intelMeter(count('watched') + failed, total, false)}
+    ${running ? `<p><strong>Now:</strong> ${esc(titleOf(running))}${running.geminiStartedAt ? ` <small class="muted">· Gemini started watching ${esc(date(running.geminiStartedAt))}</small>` : ''}</p>${live ? liveBlock(live, {preview: false}) : ''}` : ''}
+    ${waiting.length ? `<p class="hint">Next in line: ${waiting.slice(0, 5).map((item, k) => `${k + 1}. ${esc(titleOf(item))}`).join(' · ')}${waiting.length > 5 ? ` and ${waiting.length - 5} more` : ''}. One video at a time; the next starts by itself when one ends.</p>` : ''}</div>`;
+}
 function watchCard(family) {
   const vision = state.videoWatch?.families?.[family.id];
   if (!vision) return '';
   const ticked = watchTicked(family.id, vision), gemini = intelConnectors('gemini'), links = watchLinks[family.id] || {};
-  const chosen = ticked.size + Object.values(links).filter(value => String(value || '').trim()).length;
+  const states = new Map(vision.candidates.flatMap(channel => channel.videos.map(video => [video.videoId, video])));
+  // A row named "Video <id>" shows the title the page already lists for that video (display only).
+  const titleOf = item => (/^Video [\w-]{11}$/.test(item.title) && states.get(item.videoId)?.title) || item.title;
+  // Only videos not already waiting or being watched count; the button stays off while this channel's queue runs.
+  const pending = new Set(['queued', 'running']), busy = vision.watches.filter(item => item.source !== 'file' && pending.has(item.status)).length;
+  const chosen = [...ticked].filter(id => !pending.has(states.get(id)?.state)).length + Object.values(links).filter(value => String(value || '').trim()).length;
   const channels = vision.candidates.map(channel => `<details class="watch-channel" data-keep-open="watch-${esc(family.id)}-${esc(channel.competitorKey)}" ${keepOpen.has(`watch-${family.id}-${channel.competitorKey}`) ? 'open' : ''}><summary><strong>${esc(channel.ref || '')} ${esc(channel.name)}</strong> <small class="muted">· learning ${channel.subjects.length === 14 ? 'every subject (nothing ticked for this channel)' : esc(channel.subjects.map(subjectLabel).join(', '))} · ${channel.videos.filter(video => ticked.has(video.videoId)).length} ticked</small></summary>
-      ${channel.videos.length ? `<div class="watch-videos">${channel.videos.slice(0, 12).map(video => `<label class="watch-pick"><input type="checkbox" data-watch-pick="${esc(video.videoId)}" data-watch-family="${esc(family.id)}" ${ticked.has(video.videoId) ? 'checked' : ''}><span>${esc(video.title || video.videoId)}${video.watched ? ` ${badge('watched', 'green')}` : ''}</span><small>${[video.outlierScore ? `${video.outlierScore}× outlier` : '', video.views !== null ? `${intelNumber(video.views)} views` : '', video.durationSeconds ? intelDuration(video.durationSeconds) : '', video.source === 'youtube' ? 'YouTube list' : 'NexLev'].filter(Boolean).join(' · ')}</small></label>`).join('')}</div>` : '<p class="muted">No videos from a scan yet. Read the competitors first, or paste links below.</p>'}
+      ${channel.videos.length ? `<div class="watch-videos">${channel.videos.slice(0, 12).map(video => `<label class="watch-pick"><input type="checkbox" data-watch-pick="${esc(video.videoId)}" data-watch-family="${esc(family.id)}" ${ticked.has(video.videoId) && !pending.has(video.state) ? 'checked' : ''} ${pending.has(video.state) ? 'disabled' : ''}><span>${esc(video.title || video.videoId)} ${watchStateBadge(video.state)}</span><small>${[video.outlierScore ? `${video.outlierScore}× outlier` : '', video.views !== null ? `${intelNumber(video.views)} views` : '', video.durationSeconds ? intelDuration(video.durationSeconds) : '', video.source === 'youtube' ? 'YouTube list' : 'NexLev'].filter(Boolean).join(' · ')}</small></label>`).join('')}</div>` : '<p class="muted">No videos from a scan yet. Read the competitors first, or paste links below.</p>'}
       <label class="watch-link">Or paste video links of this channel <span class="hint">separated by spaces</span><input data-watch-link="${esc(channel.competitorKey)}" data-watch-family="${esc(family.id)}" maxlength="1200" value="${esc(links[channel.competitorKey] || '')}" placeholder="https://www.youtube.com/watch?v=…"></label>
     </details>`).join('');
   const rows = vision.watches.map(item => {
     const open = openWatch === item.id && watchDocs[item.id];
     return `<div class="history-row watch-row ${item.status === 'watched' ? 'active' : ''}"><span class="job-dot ${['queued', 'running'].includes(item.status) ? 'queued' : item.status === 'watched' ? 'completed' : ''}"></span><div>
-      <strong>${intelStatus(item.status)} ${esc(item.title)}</strong>
+      <strong>${item.status === 'queued' ? badge('Waiting', 'orange') : item.status === 'running' ? badge('Being watched now', 'orange') : intelStatus(item.status)} ${esc(titleOf(item))}</strong>
       <small>${[item.channel, item.source === 'file' ? `your file ${item.file}` : 'from its YouTube link', `watched by ${item.engineLabel}${item.model ? ` (${item.model})` : ''}`, date(item.createdAt), item.summary ? `${item.summary.moments} moments, ${item.summary.subjects.length} subject(s)` : '', item.usage?.gemini ? `${intelNumber(item.usage.gemini)} Gemini tokens` : item.usage?.tokens ? `${intelNumber(item.usage.tokens)} tokens` : ''].filter(Boolean).map(esc).join(' · ')}</small>
       ${item.summary ? `<p>${esc(item.summary.text)}</p>` : ''}${item.error ? `<p class="inline-warning">${esc(item.error)}</p>` : ''}
       <div class="row-end">${item.status === 'watched' ? `${action(open ? 'Close the study' : 'Open the study', open ? 'intel-watch-close' : 'intel-watch-open', item.id, 'text-button')}<a class="button text-button" href="/api/video-watches/${esc(item.id)}/docx" download>Word</a>` : ''}${['failed', 'interrupted', 'quality_failed', 'blocked_budget', 'blocked_quota', 'stale'].includes(item.status) ? action('Retry', 'intel-watch-retry', item.id, 'text-button') : ''}${['queued', 'running'].includes(item.status) ? '' : action('Remove', 'intel-watch-remove', item.id, 'text-button danger')}</div>
       ${open ? watchStudyView(watchDocs[item.id]) : ''}</div></div>`;
   }).join('');
-  return `<section class="production-card" id="intel-step-watch"><div class="production-card-head"><div><span class="micro-label">STEP 3 · THE PROGRAM WATCHES THEIR VIDEOS</span><h2>Watch competitor videos</h2></div><div class="row-end">${action(`Watch ${chosen || ''} with Gemini`.replace('  ', ' '), 'intel-watch-go', family.id, 'primary')}${action('Add a video file', 'intel-watch-file', family.id)}</div></div>
+  return `<section class="production-card" id="intel-step-watch"><div class="production-card-head"><div><span class="micro-label">STEP 3 · THE PROGRAM WATCHES THEIR VIDEOS</span><h2>Watch competitor videos</h2></div><div class="row-end">${busy ? `<button type="button" class="button primary" disabled title="Gemini is still on ${busy} video(s) of this channel">Watching ${busy}…</button>` : action(`Watch ${chosen || ''} with Gemini`.replace('  ', ' '), 'intel-watch-go', family.id, 'primary')}${action('Add a video file', 'intel-watch-file', family.id)}</div></div>
     <p class="hint">Gemini watches each video from its YouTube link, picture and sound; nothing is downloaded. A video you saved yourself can be read by Claude or ChatGPT from its frames and your transcript. Each video becomes a document for every subject you ticked for its channel, plus retention and where we can beat it. ${vision.settings.watchPerChannel} video(s) per channel are ticked for you (Scan settings).</p>
     ${gemini.length ? '' : '<p class="inline-warning">Add a Gemini connection in Connections first: a free API key from aistudio.google.com/apikey.</p>'}
     ${channels || '<p class="muted">Add competitor channels in step 1.</p>'}
-    ${rows ? `<h3 class="intel-subhead">Watched videos</h3><div class="history-list">${rows}</div>` : ''}</section>`;
+    ${busy ? `<p class="hint">Gemini is still on ${busy} video${busy === 1 ? '' : 's'} of this channel, so you can add more when they have finished.</p>` : ''}
+    ${rows ? `<h3 class="intel-subhead">Watched videos</h3>${watchProgress(vision, titleOf)}<div class="history-list">${rows}</div>` : ''}</section>`;
 }
 function watchStudyView(item) {
   const b = item.result || {}, line = (at, text) => `<li><b>${watchClock(at)}</b> ${esc(text)}</li>`;
@@ -554,7 +577,7 @@ function intelAction(command, id, button) {
   if (command === 'intel-picks-discard') { delete pendingPicks[id]; render(); return; }
   if (command === 'intel-watch-go') {
     const vision = state.videoWatch.families[id], ticked = watchTicked(id, vision), links = watchLinks[id] || {};
-    const videos = vision.candidates.flatMap(channel => channel.videos.filter(video => ticked.has(video.videoId)).map(video => ({videoId: video.videoId, competitorKey: channel.competitorKey})));
+    const videos = vision.candidates.flatMap(channel => channel.videos.filter(video => ticked.has(video.videoId) && !['queued', 'running'].includes(video.state)).map(video => ({videoId: video.videoId, competitorKey: channel.competitorKey})));
     for (const [key, text] of Object.entries(links)) for (const url of String(text || '').split(/\s+/).filter(Boolean)) videos.push({url, competitorKey: key});
     if (!videos.length) return toast('Tick videos under a channel, or paste their links, first.', true);
     if (!intelConnectors('gemini').length) return toast('Add and test a Gemini connection in Connections first (a free key from aistudio.google.com/apikey).', true);
