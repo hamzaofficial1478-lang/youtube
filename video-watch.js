@@ -50,8 +50,11 @@ class VideoWatcher {
     if (!this.db.prepare('PRAGMA table_info(competitor_video_watches)').all().some(column => column.name === 'interaction')) this.db.exec('ALTER TABLE competitor_video_watches ADD COLUMN interaction TEXT');
     for (const row of this.db.prepare("SELECT id FROM competitor_video_watches WHERE status='running' AND interaction IS NOT NULL").all()) {
       this.db.prepare("UPDATE competitor_video_watches SET status='queued', attempts=attempts-1, error=?, updated_at=? WHERE id=?").run('The program restarted while Gemini was watching. It collects Gemini\'s answer by itself; the video is not watched again.', now(), row.id);
-      this.quota.release(row.id);
+      this.quota.settle(row.id, {gemini: 1}); // Gemini started it: it counts once, and collecting the answer takes no new unit.
     }
+    // 0.120: before, a used-up hourly allowance blocked each waiting video for a Retry. Nothing of them was sent, so they
+    // go back in the queue, which now waits for the next hour by itself.
+    this.db.prepare("UPDATE competitor_video_watches SET status='queued', error=NULL WHERE status='blocked_quota' AND engine='gemini' AND removed_at IS NULL").run();
     // A watch or roadmap running when the program stopped may already have been charged: it waits for a confirmed retry
     // (NetRetry tries it again by itself within the hour, as for every job a restart cut off).
     for (const table of ['competitor_video_watches', 'competitor_roadmaps']) for (const row of this.db.prepare(`SELECT id FROM ${table} WHERE status='running'`).all()) {
@@ -193,25 +196,34 @@ class VideoWatcher {
   // ------------------------------------------------------------ watching
   // One video at a time: Gemini's free plans allow few requests a minute, and the AI's family budget is reserved first.
   claim() {
-    // 0.118: while Gemini is busy for every model, the queue waits instead of failing video after video.
-    if (Date.now() < (this.holdUntil || 0)) return null;
+    // 0.118/0.120: while Gemini is busy for every model or this hour's allowance is used up, Gemini's queue waits instead
+    // of failing video after video; watches by frames go on.
+    const held = Date.now() < (this.holdUntil || 0);
     return this.store.transaction(() => {
       if (this.db.prepare("SELECT 1 FROM competitor_video_watches WHERE status='running'").get()) return null;
-      const row = this.db.prepare("SELECT * FROM competitor_video_watches WHERE status='queued' AND removed_at IS NULL ORDER BY created_at, rowid LIMIT 1").get();
+      const row = this.db.prepare(`SELECT * FROM competitor_video_watches WHERE status='queued' AND removed_at IS NULL${held ? " AND engine<>'gemini'" : ''} ORDER BY created_at, rowid LIMIT 1`).get();
       if (!row) return null;
       const at = now(), family = this.store.family(row.family_id), connector = JSON.parse(row.connector);
       const stop = (status, error) => { this.db.prepare('UPDATE competitor_video_watches SET status=?, error=?, updated_at=? WHERE id=?').run(status, error, at, row.id); return null; };
       if (!connectorCurrent(this.connectors, connector, row.engine === 'gemini' ? 'gemini' : 'ai')) return stop('stale', `The ${row.engine === 'gemini' ? 'Gemini' : 'AI'} connection changed or is not tested. Nothing was sent; test it in Connections and press Retry.`);
       if (row.source === 'file' && !fs.existsSync(row.file_path)) return stop('failed', 'The video file is no longer at that path on this PC. Nothing was sent.');
-      if (row.engine === 'gemini') {
+      // A watch Gemini already started (its id kept) was counted when it started: collecting its answer takes no new unit.
+      // shortcut: when Google no longer keeps it, the fresh watch that follows is not counted again; count it if that happens often.
+      if (row.engine === 'gemini' && !row.interaction) {
         const reservation = this.quota.reserve(row.id, {gemini: 1});
-        if (!reservation.ok) return stop('blocked_quota', `The Gemini allowance (${reservation.cap} videos an hour) is used up. Wait for the next hour or raise it under Data caps, then press Retry.`);
-      } else {
+        if (!reservation.ok) {
+          // The allowance is per UTC hour; checked again every minute, so raising it under Data caps takes effect at once.
+          const nextHour = Math.floor(Date.now() / 3600000 + 1) * 3600000, used = this.quota.committed('gemini', reservation.period);
+          this.holdUntil = Math.min(nextHour + 2000, Date.now() + 60000);
+          this.db.prepare('UPDATE competitor_video_watches SET error=? WHERE id=?').run(`This program's Gemini allowance (${reservation.cap} watches an hour) is used up: ${used} watch${used === 1 ? '' : 'es'} started this hour, and every watch Gemini started counts, also one that failed or dropped. Nothing was sent; this video and the rest of the queue go on by themselves at ${new Date(nextHour).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}, or as soon as you raise it under Data caps.`, row.id);
+          return null;
+        }
+      } else if (row.engine !== 'gemini') {
         const reserve = Math.ceil(100 / PER_SHEET) * TOKENS_PER_SHEET + Math.ceil(Math.min(TRANSCRIPT_CHARS, (row.transcript || '').length) / 3.3) + PROMPT_TOKENS + ANSWER_TOKENS, summary = this.store.usageSummary(family.id);
         if (summary.settledTokens + summary.reservedTokens + reserve > family.tokenBudget.monthlyLimit) return stop('blocked_budget', this.store.budgetMessage(family.id, reserve, 'Watching this video'));
         this.db.prepare("INSERT INTO intelligence_usage(job_id,family_id,kind,period_month,status,reserved_tokens,created_at,updated_at) VALUES(?,?,'video_watch',?,'reserved',?,?,?)").run(row.id, family.id, this.store.tokenPeriod(family), reserve, at, at);
       }
-      this.db.prepare("UPDATE competitor_video_watches SET status='running', attempts=attempts+1, updated_at=? WHERE id=?").run(at, row.id);
+      this.db.prepare("UPDATE competitor_video_watches SET status='running', attempts=attempts+1, error=NULL, updated_at=? WHERE id=?").run(at, row.id);
       return {...row, connector, subjects: JSON.parse(row.subjects), measured: row.measured ? JSON.parse(row.measured) : null};
     });
   }
