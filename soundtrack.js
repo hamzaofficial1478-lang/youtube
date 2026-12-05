@@ -113,7 +113,9 @@ class SoundtrackRoom {
     const row = this.scenes.latestManifestRow(content.id), manifest = row ? this.scenes.publicManifest(row, {detail: true}) : null;
     if (!manifest || manifest.status !== 'approved' || !manifest.scope.current) blockers.push('Approve the current scene plan in Room 04 first.');
     const inputs = this.scenes.inputs(content);
-    return {content, family, voice, manifest, spec: inputs.spec, engine: inputs.engine, durationSeconds: voice?.analysis?.durationSeconds ?? null, ready: !blockers.length, blockers};
+    // 0.118: the edit the owner chose for this video leads its music (its moods first, then the style's).
+    const videoEdit = this.store.videoStyle?.(content.id)?.brief || null, moods = videoEdit?.musicMoods?.length ? videoEdit.musicMoods : inputs.spec?.audio.musicMoods || [];
+    return {content, family, voice, manifest, spec: inputs.spec, engine: inputs.engine, moods, videoEdit, durationSeconds: voice?.analysis?.durationSeconds ?? null, ready: !blockers.length, blockers};
   }
   // The music tracks a score may use: the sound library's, when the family's source is the library.
   libraryTracks(familyId) { return this.sounds && this.settings(familyId).source === 'library' ? this.sounds.tracks('music') : []; }
@@ -125,7 +127,7 @@ class SoundtrackRoom {
     let competitorGuidance = null;
     try { competitorGuidance = this.scenes?.competitorIntel?.musicGuidance(inputs.family.id) || null; } catch { competitorGuidance = null; }
     return {family: {niche: inputs.family.niche, audience: inputs.family.audience, format: inputs.family.format}, ...(competitorGuidance ? {competitorGuidance} : {}),
-      style: {name: inputs.spec?.name, musicMoods: inputs.spec?.audio.musicMoods || [], sfxUsage: inputs.spec?.audio.sfxUsage, engine: inputs.engine},
+      style: {name: inputs.spec?.name, musicMoods: inputs.moods, sfxUsage: inputs.spec?.audio.sfxUsage, engine: inputs.engine}, ...(inputs.videoEdit ? {videoEdit: inputs.videoEdit} : {}),
       durationSeconds: Math.round(inputs.durationSeconds * 10) / 10, title: inputs.content.title,
       scenes: inputs.manifest.plan.scenes.map(scene => ({label: scene.label, purpose: scene.purpose, start: scene.startSeconds, end: Math.round((scene.startSeconds + scene.durationSeconds) * 10) / 10, direction: scene.direction, ...(scene.setting ? {setting: scene.setting} : {})})),
       sentences: inputs.manifest.plan.sentences.map(item => ({n: item.n, start: item.startSeconds, text: item.text, ...(performed?.lines[item.n - 1] && performed.sentences[item.n - 1]?.text === item.text ? {delivery: {emotion: performed.lines[item.n - 1].emotion, energy: performed.lines[item.n - 1].energy}} : {})}))};
@@ -137,7 +139,7 @@ class SoundtrackRoom {
     // 0.91: the owner may describe the music ("calm but a bit energetic"); the whole video keeps that feel.
     const feel = input.feel === undefined || input.feel === null || input.feel === '' ? null : String(input.feel).replace(/[\x00-\x1f\x7f<>]+/g, ' ').replace(/\s+/g, ' ').trim();
     requireValue(feel === null || (feel.length >= 3 && feel.length <= 120), 'Describe the music in a few words (3-120 characters).');
-    let score = M.rulesScore({scenes: inputs.manifest.plan.scenes, durationSeconds: inputs.durationSeconds, moods: inputs.spec?.audio.musicMoods || [], niche: inputs.family.niche, era: inputs.manifest.plan.world?.era || null, feel});
+    let score = M.rulesScore({scenes: inputs.manifest.plan.scenes, durationSeconds: inputs.durationSeconds, moods: inputs.moods, niche: inputs.family.niche, era: inputs.manifest.plan.world?.era || null, feel});
     const tracks = this.libraryTracks(inputs.family.id);
     if (tracks.length) score = {...score, cues: M.assignTracks(score.cues, tracks, {recent: this.recentTracks(inputs.family.id, contentId)})};
     const created = this.store.transaction(() => this.insertScore({inputs, score, warnings: [], source: 'rules', note: feel ? `Free score: "${feel}"` : tracks.length ? 'Free score from the story sections, tracks from your sound library' : 'Free score from the story sections', createdBy: by}));
@@ -182,12 +184,12 @@ class SoundtrackRoom {
     const connector = connectorReference(this.connectors, input.connector, 'ai', 'Claude', true);
     return this.store.transaction(() => {
       requireValue(!this.db.prepare("SELECT 1 FROM score_jobs WHERE content_id=? AND status IN ('queued','running')").get(contentId), 'Claude is already scoring this video.', 409);
-      const tracks = this.libraryTracks(inputs.family.id), library = tracks.length ? M.catalogue(tracks, {moods: inputs.spec?.audio.musicMoods || [], niche: inputs.family.niche}) : null;
+      const tracks = this.libraryTracks(inputs.family.id), library = tracks.length ? M.catalogue(tracks, {moods: inputs.moods, niche: inputs.family.niche}) : null;
       // 0.114: another score carries the owner's reason and the earlier score in short; the skills rotate.
       const feedback = String(input.feedback ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1500), retry = this.scoreRetry(contentId, feedback);
       // 0.114: the music of the competitor videos the program watched (by the subjects ticked for each channel).
       let watched = null; try { watched = this.store.competitorLessons?.(inputs.family.id, 'sound', 5000) || null; } catch { watched = null; }
-      const skillBrief = this.store.skillRuntime?.brief('audio.mix', inputs.family.id, {contentId, text: [inputs.content.title, inputs.family.niche, ...(inputs.spec?.audio.musicMoods || []), feedback].join(' ')}) || null;
+      const skillBrief = this.store.skillRuntime?.brief('audio.mix', inputs.family.id, {contentId, text: [inputs.content.title, inputs.family.niche, ...(inputs.moods), feedback].join(' ')}) || null;
       const promptInput = {...this.promptInput(inputs), ...(library ? {library: library.map(({id: trackId, ...item}) => item)} : {}), ...(skillBrief ? {skills: skillBrief.prompt} : {}), ...(retry ? {retry} : {}), ...(watched ? {competitorWatched: watched} : {})}, maxTokens = Math.min(16000, 1500 + inputs.manifest.plan.scenes.length * 120), tokenLimit = messageTokenUpperBound(M.messages(promptInput)) + maxTokens;
       const id = randomUUID(), at = now();
       this.db.prepare("INSERT INTO score_jobs(id,family_id,content_id,status,scope,attempts,created_by,created_at,updated_at) VALUES(?,?,?,'queued',?,0,?,?,?)").run(id, inputs.family.id, contentId, JSON.stringify({contentRevision: inputs.content.revision, voiceApprovalId: inputs.voice.approvalId, connector, promptInput, ...(library ? {refs: Object.fromEntries(library.map(item => [item.ref, item.id]))} : {}), maxTokens, tokenLimit}), by, at, at);

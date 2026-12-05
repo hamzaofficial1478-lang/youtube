@@ -359,3 +359,74 @@ test('0.112: only techniques the library does not have become shared skills; eac
   assert.equal(validateSkill(skill).id, skill.id);
   assert.deepEqual(W.sharedSkills(roadmap, {existing: [...existing, ...skill.do], familyName: 'Other', revision: 1, approvedBy: 'Hasnain', date: '2026-11-18'}), [], 'a second channel learning the same technique adds nothing');
 });
+
+test('0.118: a busy Gemini model is asked again, then a lower model the key lists watches it; all busy holds the queue', async t => {
+  // gemini.js on its own: busy 3.7-flash twice, the next flash answers.
+  const models = ['gemini-3.7-flash', 'gemini-3.7-pro', 'gemini-3.5-flash', 'gemini-3.7-flash-lite', 'gemini-3-flash', 'text-embedding-004'];
+  assert.deepEqual(G.lowerModels('gemini-3.7-flash', models), ['gemini-3.5-flash', 'gemini-3-flash', 'gemini-3.7-flash-lite'], 'never a higher (pro) model');
+  const busyNet = busy => {
+    const calls = [];
+    const fetch = async (url, options = {}) => {
+      const json = (data, code = 200) => new Response(JSON.stringify(data), {status: code, headers: {'content-type': 'application/json'}});
+      if (url.endsWith('/v1beta/models?pageSize=50')) return json({models: models.map(name => ({name: `models/${name}`}))});
+      const model = JSON.parse(options.body).model;
+      calls.push(model);
+      if (busy.includes(model)) return json({error: {message: `${model} is currently experiencing high demand`}}, 503);
+      return json({status: 'completed', steps: [{type: 'model_output', content: [{type: 'text', text: JSON.stringify(study(W.SUBJECTS))}]}], usage: {total_tokens: 9}});
+    };
+    return {fetch, calls};
+  };
+  const one = busyNet(['gemini-3.7-flash']), waits = [];
+  const reply = await new G.GeminiClient(KEY, one.fetch, {sleep: async ms => waits.push(ms)}).watch({video: {uri: 'x'}, prompt: 'p', model: 'gemini-3.7-flash'});
+  assert.equal(reply.model, 'gemini-3.5-flash');
+  assert.deepEqual(one.calls, ['gemini-3.7-flash', 'gemini-3.7-flash', 'gemini-3.5-flash'], 'asked again once after a wait, then the next model down');
+  assert.deepEqual(waits, [15000]);
+  assert.deepEqual(reply.busy, ['gemini-3.7-flash']);
+  // A refusal of the video itself is never passed to another model.
+  const refused = {calls: 0, fetch: async () => { refused.calls++; return new Response(JSON.stringify({error: {message: 'Video is private'}}), {status: 400}); }};
+  await assert.rejects(new G.GeminiClient(KEY, refused.fetch, {sleep: async () => {}}).watch({video: {uri: 'x'}, prompt: 'p'}), /refused this video/);
+  assert.equal(refused.calls, 1);
+
+  // The watcher: the model that answered is recorded and named; every model busy puts the queue on hold.
+  const all = busyNet(models);
+  const {store, connectors, quota, intel, skills, family, keys, vid, make} = setup(t, all);
+  const gemini = make('gemini', KEY);
+  const watcher = new VideoWatcher(store, {connectors, quota, intel, ai: null, renders: null, skills, fetch: all.fetch, sleep: async () => {}});
+  watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1), competitorKey: keys[0]}, {videoId: vid(3), competitorKey: keys[0]}]});
+  const held = await watcher.processNext();
+  assert.equal(held.status, 'queued');
+  assert.match(held.error, /Gemini is busy \(gemini-3\.7-flash, gemini-3\.5-flash, gemini-3-flash, gemini-3\.7-flash-lite\)\. Nothing was used/);
+  assert.equal(quota.summary().gemini.used, 0, 'a busy answer costs nothing');
+  const sent = all.calls.length;
+  assert.equal(await watcher.processNext(), null, 'the whole queue waits instead of failing video after video');
+  assert.equal(all.calls.length, sent);
+  // After the wait the chosen model answers again.
+  watcher.holdUntil = 0;
+  models.length = 0; models.push('gemini-3.7-flash');
+  const answered = busyNet(['gemini-3.7-flash-x']);
+  watcher.fetch = answered.fetch;
+  const done = await watcher.processNext();
+  assert.equal(done.status, 'watched', done.error);
+  assert.equal(done.model, 'gemini-3.7-flash');
+  assert.equal(store.db.prepare('SELECT attempts FROM competitor_video_watches WHERE id=?').get(done.id).attempts, 1, 'a hold is not one of the owner\'s attempts');
+  // A fallback answer is recorded with the model that watched it.
+  const fallback = busyNet(['gemini-3.7-flash']);
+  models.push('gemini-3.5-flash');
+  watcher.fetch = fallback.fetch;
+  const next = await watcher.processNext();
+  assert.equal(next.model, 'gemini-3.5-flash');
+  assert.ok(watcher.watch(next.id).warnings.some(item => /gemini-3\.7-flash was busy, so gemini-3\.5-flash watched this video/.test(item)));
+});
+
+test('0.118: the storyboard (with the editing lessons), the story director and the packaging draft get the watched lessons', () => {
+  const {SceneRoom} = require('../scene-room'), {PackagingRoom} = require('../packaging-room'), D = require('../director'), P = require('../packaging');
+  const asked = [], store = {competitorLessons: (familyId, process) => { asked.push(process); return {process, channels: ['Rival']}; }};
+  assert.deepEqual(SceneRoom.prototype.watchedLessons.call({store}, 'f1'), {storyboard: {process: 'storyboard', channels: ['Rival']}, editing: {process: 'editing', channels: ['Rival']}}, 'pace, transitions and captions are chosen by the planner too');
+  assert.equal(SceneRoom.prototype.watchedLessons.call({store: {competitorLessons: () => null}}, 'f1'), null);
+  const map = D.mapMessages({style: {engine: 'stickman', engines: ['stickman']}, sentences: [], competitorWatched: {storyboard: {}}});
+  assert.match(map[0].content, /COMPETITOR VIDEOS WATCHED/);
+  const input = PackagingRoom.prototype.promptInput.call({store}, {shots: [], chapters: [], family: {id: 'f1', name: 'Money', niche: 'money', audience: 'adults', primaryLocale: 'en-US', format: 'long-form'}, content: {title: 'T', angle: 'A', hook: 'H', script: 'S'}});
+  assert.deepEqual(input.competitorWatched, {process: 'packaging', channels: ['Rival']});
+  assert.match(P.packageMessages(input)[0].content, /COMPETITOR VIDEOS WATCHED/);
+  assert.doesNotMatch(P.packageMessages({...input, competitorWatched: undefined})[0].content, /COMPETITOR VIDEOS WATCHED/);
+});

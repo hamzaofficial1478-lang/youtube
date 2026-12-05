@@ -11,6 +11,18 @@ const {InputError} = require('./store');
 const API = 'https://generativelanguage.googleapis.com';
 const INTERACTIONS = `${API}/v1beta/interactions`;
 const DEFAULT_MODEL = 'gemini-3.7-flash';
+const BUSY = ['service', 'quota']; // 5xx "high demand" and 429 rate limits: nothing was watched or charged
+const TIER = {pro: 3, flash: 2, 'flash-lite': 1};
+// 0.118: the models below the chosen one that this key lists, best first, at most 3.
+function lowerModels(chosen, listed) {
+  const parse = name => { const m = /^gemini-(\d+(?:\.\d+)?)-(pro|flash|flash-lite)(-preview[\w-]*)?$/.exec(name); return m ? {name, v: Number(m[1]), tier: TIER[m[2]], stable: !m[3]} : null; };
+  const base = parse(chosen);
+  if (!base) return [];
+  const seen = new Set(), lower = [...new Set(listed)].map(parse).filter(m => m && m.name !== chosen && (m.tier < base.tier || (m.tier === base.tier && m.v < base.v)))
+    .sort((a, b) => b.tier - a.tier || b.v - a.v || b.stable - a.stable).filter(m => !seen.has(`${m.tier}:${m.v}`) && seen.add(`${m.tier}:${m.v}`));
+  // Two of the same kind (an older flash is closest in quality), then the best of the kind below.
+  return [...lower.filter(m => m.tier === base.tier).slice(0, 2), ...lower.filter(m => m.tier < base.tier).slice(0, 1)].map(m => m.name);
+}
 const YOUTUBE = /^https?:\/\/(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?\S*\bv=|shorts\/|live\/)|youtu\.be\/)\S+$/i;
 const MIME = {'.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.avi': 'video/x-msvideo'};
 const HINTS = {
@@ -79,6 +91,26 @@ class GeminiClient {
     const tokens = Number.isSafeInteger(data?.usage?.total_tokens) ? data.usage.total_tokens : null;
     return {text: parts.join('\n').trim(), model, tokens};
   }
+  // 0.118: a busy model (Google's "high demand" 503 or a 429 limit) is asked once more after a short wait, then the
+  // lower models this key lists take over one by one. A refusal of the video itself (private, too long) is never
+  // passed on. Answers {text, model, tokens, busy: [models that were busy]}; when every model was busy the error says
+  // so (kind stays service/quota, error.busy lists them).
+  async watch({video, prompt, model = DEFAULT_MODEL, timeoutMs, signal = null, waitMs = 15000, onNote = () => {}}) {
+    const busy = [];
+    const once = async name => { try { return await this.ask({video, prompt, model: name, timeoutMs, signal}); } catch (error) { if (!BUSY.includes(error?.kind)) throw error; busy.push(name); return error; } };
+    let answer = await once(model);
+    if (answer instanceof GeminiError) { onNote(`${model} is busy; asking again in ${Math.round(waitMs / 1000)} s`); await this.sleep(waitMs); answer = await once(model); }
+    if (!(answer instanceof GeminiError)) return {...answer, busy: [...new Set(busy)]};
+    let last = answer;
+    for (const lower of lowerModels(model, await this.test().catch(() => []))) {
+      onNote(`${[...new Set(busy)].join(', ')} busy; ${lower} watches it instead`);
+      // A lower model that cannot take this request (404, unsupported) is skipped; the video's own refusal is not.
+      try { answer = await once(lower); } catch (error) { if (error?.kind === 'rejected' && /model|not found|not supported|HTTP 404/i.test(error.message)) continue; throw error; }
+      if (!(answer instanceof GeminiError)) return {...answer, busy: [...new Set(busy)]};
+      last = answer;
+    }
+    throw Object.assign(last, {busy: [...new Set(busy)]});
+  }
   // A file on this PC to Gemini's Files API (resumable upload, streamed, never held in memory), then waited for until
   // Google has processed it: {name, uri, mime_type}.
   async upload(file, {maxWaitMs = 900000, pollMs = 2000, signal = null} = {}) {
@@ -110,4 +142,4 @@ class GeminiClient {
   }
 }
 
-module.exports = {GeminiClient, GeminiError, isYouTube, videoId, watchUrl, DEFAULT_MODEL, API};
+module.exports = {GeminiClient, GeminiError, isYouTube, videoId, watchUrl, lowerModels, DEFAULT_MODEL, API};

@@ -310,7 +310,7 @@ class ChannelBrain {
     try {
       const client = new GeminiClient(this.connectors.key(connector.id), this.fetch);
       started = true;
-      const answer = await client.ask({video: {uri: watchUrl(videoId(url))}, prompt: C.styleMatchPrompt(engines), model: DEFAULT_MODEL});
+      const answer = await client.watch({video: {uri: watchUrl(videoId(url))}, prompt: C.styleMatchPrompt(engines), model: DEFAULT_MODEL});
       const result = C.readStyleMatch(answer.text, engines);
       this.quota?.settle(id, {gemini: 1});
       this.db.prepare("UPDATE style_matches SET status='done', result=? WHERE id=?").run(JSON.stringify(result), id);

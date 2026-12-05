@@ -152,7 +152,9 @@ class PackagingRoom {
       video: {title: inputs.content.title, angle: inputs.content.angle, hook: inputs.content.hook, script: inputs.content.script},
       chapters: inputs.chapters.map(item => ({at: item.at, draftTitle: item.title})),
       shots: shots.map(shot => ({label: shot.label, media: shot.mediaType, ...(shot.durationSeconds ? {seconds: Math.round(shot.durationSeconds)} : {}), purpose: shot.purpose, direction: shot.direction, ...(shot.onScreenText ? {onScreenText: shot.onScreenText} : {})})),
-      ...(skills ? {skills: skills.prompt} : {})};
+      ...(skills ? {skills: skills.prompt} : {}),
+      // 0.118: what the watched competitor videos teach about titles and thumbnails (the subjects ticked per channel).
+      ...((watched => (watched ? {competitorWatched: watched} : {}))((() => { try { return this.store.competitorLessons?.(inputs.family.id, 'packaging', 5000) || null; } catch { return null; } })()))};
   }
   queueDraft(contentId, input) {
     object(input);

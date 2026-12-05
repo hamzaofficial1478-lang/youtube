@@ -462,7 +462,7 @@ function autoEdit({fps, narrationSeconds, sentences, scenes, assets, spec, forma
   // the transitions they use, and their rhythm sets how many effects land.
   const videoGrammar = Fx.GRAMMAR[grammar] ? grammar : null, learned = (lessons?.transitions || []).filter(type => T.CATALOG[T.resolve(type)]);
   const prefer = [...learned, ...(videoGrammar ? Fx.GRAMMAR[videoGrammar].transitions : [])];
-  const joinSource = learned.length ? `the competitors' editing (${(lessons.channels || []).slice(0, 3).join(', ') || 'watched videos'}) and the engine's grammar` : "the engine's editing grammar";
+  const joinSource = learned.length ? `${lessons.label || `the competitors' editing (${(lessons.channels || []).slice(0, 3).join(', ') || 'watched videos'})`} and the engine's grammar` : "the engine's editing grammar";
   const boost = lessons?.energy === 'brisk' ? 1.5 : lessons?.energy === 'calm' ? 0.7 : 1;
   const totalFrames = Math.max(1, Math.round(narrationSeconds * fps));
   const {pacing} = spec;

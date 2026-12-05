@@ -1,12 +1,12 @@
 # YouTube Control Room - detailed build process
 
-Last updated: 2026-11-23. Current application: 0.117.0: the fixes of the repo audit: the competitor lessons really reach every room, a status check about three times lighter, one way to seek in media and one bounded download reader, on top of 0.116.0: Muse as an option in every engine, Muse's voice only in a Muse-made video and led by the competitors' narration lessons, and the fixes of the 0.115 review.
+Last updated: 2026-12-05. Current application: 0.118.0: every video its own edit (the AI suggests one from the script, the owner chooses), Gemini watches that survive "high demand" (asked again, a lower model, then the queue waits), and competitor lessons in the storyboard, story map and packaging, on top of 0.117.0: the fixes of the repo audit.
 
 ## Resume here
 
 Read AGENTS.md (the delivery rule: GitHub `main` is the source of truth since 2026-10-28), README.md, build-status.json and the newest implementation-log entry below; then the room document for the work at hand. CONTINUATION-REVIEW.md holds the 2026-10-28 review.
 
-Next: the owner updates to 0.117.0 and restarts; watches a few competitor videos (Competitors step 3) and makes a script, voice direction or storyboard to see the competitor lessons lead it (the job's skills fold and its instructions now carry them); reports anything that still looks off.
+Next: the owner updates to 0.118.0 and restarts; presses Retry on the competitor videos that failed with HTTP 503 (Competitors step 3: they are asked again, then a lower Gemini model takes over); in Room 04 opens "Editing for this video", asks Claude or ChatGPT for a suggestion and chooses, then builds the storyboard and edit to see that video's own music, transitions and effects; reports anything that still looks off.
 
 ## Owner decisions (2026-10-04)
 
@@ -153,6 +153,17 @@ Use actual owner evidence and measured capacity to reach 10-15 families.
 <!-- CHECKLIST:END -->
 
 ## Implementation log
+
+### 2026-12-05 - 0.118.0: every video its own edit, and Gemini watches that survive "high demand"
+
+Owner report 2026-12-05 with a screenshot: every competitor video watch failed with HTTP 503 ("This model is currently experiencing high demand") on gemini-3.7-flash, and the program kept using the same model; "will it see all videos at once or one by one?"; check that the engines, editing, music and every room adopt the competitor lessons and the ticked subjects; no template edits: every script its own edit, music, effects and transitions, the program suggesting the editing that fits and the owner choosing.
+
+- **Why every watch failed**: the watcher takes one video at a time (by design, `claim` refuses while one runs), and each one failed straight away on Google's 503 with no second try and no other model, so the whole queue failed in turn. Nothing was charged.
+- **The fix** (`gemini.js` `watch`, `lowerModels`; `video-watch.js`): a busy answer (5xx or 429) is asked again once after 15 s, then up to three lower models the key itself lists take over (two older flash models, then the best lighter one); a refusal of the video itself is never passed on. When every model is busy the video goes back to the queue, nothing used, and the whole queue waits 5 minutes and goes on by itself (four times, without using the owner's Retry attempts). The model that really watched is recorded with a note. The style match on the channel page uses the same path.
+- **Lessons in every room** (audit): the script, voice direction, Muse voice, voice match, AI music score, editor and free editing brain already had them. Added: the storyboard planner now also gets the editing lessons, the story director gets the lessons and the video's edit (`WATCHED_LINE`), and packaging gets the packaging lessons.
+- **Every video its own edit** (`video-style.js`, table `video_styles`): Room 04 "Editing for this video". Claude or ChatGPT reads the approved script, niche, competitor lessons (editing, sound, storyboard) and the channel's last three videos (`recent`: style, design, transitions, music moods) and suggests one of the channel's approved styles with how its scenes are made and a brief (music, moods, pace, energy, transitions, picture effects, sound, captions, what differs from the last videos, a better unbuilt engine if any); the `editing.plan` skills direct it. The owner keeps the channel's style, uses the suggestion or picks another approved style; only that video changes. `SceneRoom.inputs` uses the video's style (a built storyboard goes out of date and says why), so the storyboard, drawings, edit and render follow it; the planner and director get `videoEdit` and, for designed videos, `channelRecent` with the NOT A TEMPLATE line; the free and AI music scores use the video's moods; the editor and the free editing brain take its transitions and energy first.
+- Tests: `npm run check`; full `npm test`; tests/video-watch.test.js (busy retry, lower models, the queue hold, nothing charged, lessons wiring) and tests/video-style.test.js (suggestion read and refused, choice, storyboard style, editing lessons, music line); a browser check of the Room 04 card (suggestion shown, "Use the suggestion" saved, no console errors). Fixed a dated test: the Niche Factory fixture's uploads were fixed to September 2026 and two fell outside the 90-day window on 5 December; they are now dated from today.
+- Not tested: a live Gemini 503 and the real model list of the owner's key; a live suggestion from Claude or ChatGPT; publishing's unattended gate still counts the channel's style as the recipe, not a video's own.
 
 ### 2026-11-23 - 0.117.0: the repo audit, every point fixed and tested
 

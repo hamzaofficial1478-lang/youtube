@@ -428,6 +428,8 @@ function planMessages(input, {findings = []} = {}) {
     ...(input.style.engine ? [E.promptGuide(input.style.engine, {mix: input.style.mix, look: input.style.look, board: input.style.board, design: input.style.design, brief: input.style.brief, sources: input.style.sources, film: input.style.film, grade: input.style.grade, painted: input.style.painted === true, looks: input.style.looks, boards: input.style.boards, designs: input.style.designs, films: input.style.films, pictureType: input.style.pictureType, atelier: input.style.atelier, paint: input.style.paint})] : []),
     ...(input.map ? ['Follow the video map (input "map") from the story director: it set the chapters and which engine carries each beat. Draw the shots of a beat\'s sentences with its engine (sketch.engine, or a frame for atelier) unless the exact words need otherwise, and then say why in the shot\'s notes. An atelier beat gets one designed shot, the moment that must land; its other shots use another engine (each designed shot is counted against the video\'s budget). Open each chapter with its re-hook.'] : input.style.mix ? [D.DOCTRINE] : []),
     ...(input.style.designedShots && !input.part ? [`At most ${input.style.designedShots} atelier shots in this video.`] : []),
+    ...(input.videoEdit ? [require('./video-style').VIDEO_EDIT_LINE] : []),
+    ...(input.channelRecent && !input.design ? [require('./video-style').RECENT_LINE] : []),
     ...(input.style.adaptive ? [input.design ? 'DESIGN THIS VIDEO: the video already has its design (input "design": colours, fonts, pace, energy, captions); plan this part by it and do not return a new one.' : DESIGN_LINE] : []),
     ...(input.style.naturalPaintings ? [`NATURAL PAINTINGS (paid, ChatGPT): up to ${input.style.naturalPaintings} paintings ${input.part ? 'in this part' : 'in this video'}; shots that repeat a scene's backdrop "describe" word for word share one painting and count once. Spend new paintings where the place, the moment or the action changes; frame a shared painting differently in each shot (focus, camera) and keep the motion layer moving over it.`] : []),
     ...(input.style.pictures ? [`PICTURES (paid, QUALITY FIRST - the owner's rule): up to ${input.style.pictures} drawn shots ${input.part ? 'in this part ' : ''}may carry one "picture" element: a detailed illustration made for that shot by the picture AI (it costs that AI's tokens or plan allowance; everything else in a shot is drawn free by the program). Never trade quality for savings: give a picture to every shot whose free drawing would look poorer than a detailed picture - a whole place or a dramatic moment, a person or a face up close, a complex object or machine, a crowd, an emotional beat, the hook and the payoff, anything the drawing vocabulary cannot show well. Draw free only what the program's own drawing shows just as well: words, numbers, charts, maps, timelines, diagrams, comparisons, and simple acting in a stick-figure look. The number above is a ceiling, not a target, and it is high on purpose: use it where the shots need it and nowhere else. Put free labels, arrows, keywords or effects around a picture when they help, and say in every shot's notes why it has a picture or why its free drawing is enough. A picture is drawn in its shot's engine and look (stick characters in a stickman shot, flat design in a motion shot, whiteboard art in a hand-drawn shot). Pictures may follow each other when each shot needs one; keep each alive with the camera, words or effects. A picture of a whole place is the place: give its shot the set "none" and the picture size xl; a picture of one thing (a machine, an object, a person) may sit inside the shot's place. Keep other drawings beside a picture, not on top of it.`] : []),
@@ -743,7 +745,14 @@ class SceneRoom {
   inputs(content) {
     const family = this.store.family(content.familyId);
     const voice = this.store.voiceHandoffs(family.id).find(item => item.contentId === content.id) || null;
-    const style = this.styles.handoffs().find(item => item.familyId === family.id) || null;
+    // 0.118: a video with its own style ("Editing for this video") is planned on it instead of the channel's.
+    const own = this.store.videoStyle?.(content.id) || null;
+    let style = this.styles.handoffs().find(item => item.familyId === family.id) || null;
+    if (own) {
+      let row = null; try { row = this.styles.revisionRow(own.revisionId); } catch { row = null; }
+      const issues = row ? this.styles.compatibility(family, row) : ['That style no longer exists.'];
+      style = issues.length ? {ready: false, blocker: `This video's own style: ${issues[0]} Choose again under "Editing for this video".`} : {ready: true, revisionId: row.id, specHash: row.spec_hash, blocker: null, own: own.source};
+    }
     const blockers = [];
     if (content.state !== 'approved') blockers.push('Approve the current script revision in Content Studio.');
     if (!voice?.ready) blockers.push(voice?.blocker || 'Approve a narration for this script in the Voice Room.');
@@ -760,7 +769,7 @@ class SceneRoom {
       family, ready: !blockers.length, blockers,
       voice: voice ? {ready: voice.ready, approvalId: voice.approvalId, auditionId: voice.auditionId || null, durationSeconds: voice.analysis?.durationSeconds ?? null, blocker: voice.blocker} : {ready: false, approvalId: null, durationSeconds: null, blocker: 'No narration handoff.'},
       // 0.82: what the drawings will look like (looks, the drawing hand, film looks), shown in Room 04 before anything is drawn.
-      style: style ? {ready: style.ready, revisionId: style.revisionId, specHash: style.specHash, name: spec?.name || null, revision: revision?.revision || null, blocker: style.blocker, engine: spec ? E.primaryEngine(spec) : null, review: !!(spec && this.settings(family.id).continuityReview && E.ENGINES[E.primaryEngine(spec)]?.draws), ...(spec?.atelier ? {atelier: {finish: spec.atelier.finish || 'motion', finishes: spec.atelier.finishes || null, script: spec.atelier.script || null}} : {}), ...(spec?.drawing ? {drawing: {look: spec.drawing.look || null, looks: spec.drawing.looks || null, board: spec.drawing.board || null, boards: spec.drawing.boards || null, design: spec.drawing.design || null, designs: spec.drawing.designs || null, hand: !!spec.drawing.hand, film: spec.drawing.film || null, films: spec.drawing.films || null, pictureType: spec.drawing.pictureType || 'cartoon'}} : {})} : {ready: false, revisionId: null, specHash: null, name: null, blocker: 'No style handoff.'},
+      style: style ? {ready: style.ready, revisionId: style.revisionId, specHash: style.specHash, name: spec?.name || null, ...(style.own ? {own: style.own} : {}), revision: revision?.revision || null, blocker: style.blocker, engine: spec ? E.primaryEngine(spec) : null, review: !!(spec && this.settings(family.id).continuityReview && E.ENGINES[E.primaryEngine(spec)]?.draws), ...(spec?.atelier ? {atelier: {finish: spec.atelier.finish || 'motion', finishes: spec.atelier.finishes || null, script: spec.atelier.script || null}} : {}), ...(spec?.drawing ? {drawing: {look: spec.drawing.look || null, looks: spec.drawing.looks || null, board: spec.drawing.board || null, boards: spec.drawing.boards || null, design: spec.drawing.design || null, designs: spec.drawing.designs || null, hand: !!spec.drawing.hand, film: spec.drawing.film || null, films: spec.drawing.films || null, pictureType: spec.drawing.pictureType || 'cartoon'}} : {})} : {ready: false, revisionId: null, specHash: null, name: null, blocker: 'No style handoff.'},
       spec, sources, engine: planner.engine, primarySource: planner.primarySource, scope: planner.scope || null,
     };
     return this.withPaint(out, this.paintMode(content.id));
@@ -783,6 +792,14 @@ class SceneRoom {
     } catch { /* competitor data is optional */ }
     return [...terms];
   }
+  // 0.118: the competitor videos the program watched, for the storyboard: their visuals, look and characters, and their
+  // editing (pace, transitions, captions), since the planner also chooses those. null when nothing was watched.
+  watchedLessons(familyId) {
+    try {
+      const storyboard = this.store.competitorLessons?.(familyId, 'storyboard', 6000) || null, editing = this.store.competitorLessons?.(familyId, 'editing', 4000) || null;
+      return storyboard || editing ? {...(storyboard ? {storyboard} : {}), ...(editing ? {editing} : {})} : null;
+    } catch { return null; }
+  }
   visualGuidance(familyId) {
     try {
       const current = this.competitorIntel?.currentBlueprint(familyId);
@@ -803,7 +820,7 @@ class SceneRoom {
     if (!current.voice.ready) issues.push('The narration handoff is not ready.');
     else if (current.voice.approvalId !== row.voice_approval_id) issues.push('A different narration was approved. Refresh the plan timing.');
     if (!current.style.ready) issues.push('The family style handoff is not ready.');
-    else if (current.style.revisionId !== row.style_revision_id || current.style.specHash !== row.style_spec_hash) issues.push('The family style changed. Refresh the plan for the current style.');
+    else if (current.style.revisionId !== row.style_revision_id || current.style.specHash !== row.style_spec_hash) issues.push(current.style.own ? 'This video now has its own edit (Editing for this video). Build the storyboard again with it.' : 'The family style changed. Refresh the plan for the current style.');
     return {current: !issues.length, issues};
   }
   publicManifest(row, {detail = false, inputs = null} = {}) {
@@ -916,8 +933,12 @@ class SceneRoom {
       ...(skillBrief ? {skills: skillBrief.prompt} : {}),
       ...(rejected.length ? {ownerRejected: rejected} : {}),
       ...(retry ? {retry} : {}),
-      // 0.114: the visuals, look and characters of the competitor videos the program watched.
-      ...((watched => (watched ? {competitorWatched: watched} : {}))((() => { try { return this.store.competitorLessons?.(inputs.family.id, 'storyboard', 6000) || null; } catch { return null; } })())),
+      // 0.114: the visuals, look and characters of the competitor videos the program watched; 0.118: with their
+      // editing (pace, transitions, captions), which the planner also chooses here.
+      ...((watched => (watched ? {competitorWatched: watched} : {}))(this.watchedLessons(inputs.family.id))),
+      // 0.118: this video's own edit, when the owner chose one, and what the channel's last videos used (no templates).
+      ...((edit => (edit ? {videoEdit: edit} : {}))(this.store.videoStyle?.(content.id)?.brief || null)),
+      ...((recent => (recent?.length ? {channelRecent: recent} : {}))(this.store.channelRecent?.(inputs.family.id, content.id) || null)),
     };
     // One part for an ordinary script; a long one is split into parts of PART_SENTENCES with their neighbours' words.
     // A drawing engine as the primary means every shot carries a drawing; partner cutaways in a footage video do not shrink the parts.
@@ -937,7 +958,7 @@ class SceneRoom {
     });
     // A long script meets the story director first (P06i): one answer over the whole script, which every part follows.
     const map = parts.length > 1 && settings.storyMap !== false ? (() => {
-      const input = {family: promptInput.family, style: {name: spec.name, summary: spec.summary, engine: inputs.engine, mix: E.isMix(spec), engines, designedShots, ...(pictureType ? {pictureType} : {}), ...(spec.drawing ? {look: spec.drawing.look, ...(spec.drawing.board ? {board: spec.drawing.board} : {}), ...(spec.drawing.design ? {design: spec.drawing.design} : {}), ...(spec.drawing.film && spec.drawing.film !== 'none' ? {film: spec.drawing.film} : {}), ...ticks(spec.drawing)} : {}), ...(spec.atelier && spec.atelier.finish !== 'motion' ? {atelier: spec.atelier} : {}), ...(spec.brief ? {brief: spec.brief} : {})}, narrationSeconds: promptInput.narrationSeconds, sentences: promptInput.sentences.map(({n, seconds, text: line}) => ({n, seconds, text: line})), ...(promptInput.competitorGuidance ? {competitorGuidance: promptInput.competitorGuidance} : {}), ...(channel ? {channel} : {}), ...(skillBrief ? {skills: skillBrief.prompt} : {})};
+      const input = {family: promptInput.family, style: {name: spec.name, summary: spec.summary, engine: inputs.engine, mix: E.isMix(spec), engines, designedShots, ...(pictureType ? {pictureType} : {}), ...(spec.drawing ? {look: spec.drawing.look, ...(spec.drawing.board ? {board: spec.drawing.board} : {}), ...(spec.drawing.design ? {design: spec.drawing.design} : {}), ...(spec.drawing.film && spec.drawing.film !== 'none' ? {film: spec.drawing.film} : {}), ...ticks(spec.drawing)} : {}), ...(spec.atelier && spec.atelier.finish !== 'motion' ? {atelier: spec.atelier} : {}), ...(spec.brief ? {brief: spec.brief} : {})}, narrationSeconds: promptInput.narrationSeconds, sentences: promptInput.sentences.map(({n, seconds, text: line}) => ({n, seconds, text: line})), ...(promptInput.competitorGuidance ? {competitorGuidance: promptInput.competitorGuidance} : {}), ...(promptInput.competitorWatched ? {competitorWatched: promptInput.competitorWatched} : {}), ...(promptInput.videoEdit ? {videoEdit: promptInput.videoEdit} : {}), ...(channel ? {channel} : {}), ...(skillBrief ? {skills: skillBrief.prompt} : {})};
       const maxTokens = Math.min(32000, settings.plannerTokenLimit - messageTokenUpperBound(D.mapMessages(input)));
       requireValue(maxTokens >= 4000, `The story director needs a larger scene planner token limit than ${settings.plannerTokenLimit.toLocaleString('en-US')} for this script. Raise it in visual settings.`, 409);
       return {input, maxTokens};

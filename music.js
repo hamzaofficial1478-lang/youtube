@@ -92,7 +92,7 @@ function messages(input) {
     `Return only one JSON object: {"summary": up to 600 characters, "cues": [{"start": seconds, "end": seconds, "mood": up to 40 characters, "energy": 1-5, "prompt": up to 600 characters, "entry": fade|hit|cut, "exit": fade|cut, "reason": up to 200 characters${input.library ? ', "track": a library ref' : ''}}]}.`,
   ].join('\n');
   // 0.114: another score says what was weak in the earlier one.
-  const {retry, ...data} = input, again = [input.competitorWatched ? require('./watch').WATCHED_LINE : '', require('./direct').retryText(retry)].filter(Boolean).join('\n');
+  const {retry, ...data} = input, again = [input.videoEdit ? require('./video-style').VIDEO_EDIT_LINE : '', input.competitorWatched ? require('./watch').WATCHED_LINE : '', require('./direct').retryText(retry)].filter(Boolean).join('\n');
   return [{role: 'system', content: again ? `${instructions}\n${again}` : instructions}, {role: 'user', content: JSON.stringify(data)}];
 }
 
