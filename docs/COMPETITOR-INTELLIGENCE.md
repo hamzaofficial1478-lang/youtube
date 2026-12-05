@@ -198,3 +198,16 @@ Owner report 2026-12-05: every watch failed with HTTP 503 ("This model is curren
 The program watches **one video at a time**: a second never starts while one runs. Before 0.118 each video failed straight away on Google's 503, so the whole queue failed in turn (nothing was charged). Now a busy answer (a 5xx error or a 429 limit) is asked again once after 15 seconds; then up to three lower models that your key lists take over one by one (two older models of the same kind, then the best lighter one). A refusal of the video itself (private, age-restricted, too long) is never passed on to another model. When every model is busy, the video goes back to the queue with nothing used and the queue waits five minutes, then goes on by itself (up to four times a video; your Retry attempts are not used up). The watch says which model really watched it. The style match on the channel page works the same way.
 
 The storyboard planner now gets the storyboard and the editing lessons, the story director and packaging get theirs too.
+
+## Watches that survive a dropped connection (0.119)
+
+Owner report 2026-12-05: titles not chosen showed "watched", the Watch button could be pressed again while videos were queued, three watches failed with "UND_ERR_SOCKET: other side closed", nothing showed progress, and every error read the same.
+
+**Why it failed.** The program held one request open while Gemini watched a whole video, which takes minutes for a 25-40 minute video. A connection that carries nothing for minutes is often closed on the way (by Google, a VPN, a router or a firewall), and the program then tried the whole watch again.
+
+**How it works now.** Gemini watches in the background (Google's background execution). One short request starts the watch and returns its id; the program asks how it is going every 5 seconds. A check that drops is asked again (twelve in a row are allowed) while Gemini keeps watching. The id is saved with the video, so a Retry, or the program after a restart, collects Gemini's answer instead of watching the video twice (Google keeps it for a day on the free plan; after that it is watched afresh). A watch still going after an hour is cancelled at Google and named. Videos are watched one at a time; a failure never stops the next one.
+
+**Real states and progress.** Each listed video shows its own state: waiting to be watched, being watched now, watched, or not watched (with the reason below). Waiting and running videos cannot be ticked, and the button reads "Watching N…" and stays off until this channel's queue has finished; the server refuses a second batch too. "Watched videos" opens with the counts, a bar, the video being watched with its live steps and the next in line.
+
+**Real causes.** A connection failure says what happened in plain words (the other side closed it, it was reset, Google took too long, this PC could not look up Google's address, the connection was refused, the secure connection was not trusted), how long it ran and the raw code. "The Gemini connection dropped" (it was made, then lost) is told apart from "Gemini could not be reached" (never made). A watch Google itself stopped shows Google's code and message.
+

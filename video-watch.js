@@ -45,6 +45,13 @@ class VideoWatcher {
       CREATE TABLE IF NOT EXISTS competitor_roadmaps(id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id), revision INTEGER NOT NULL, status TEXT NOT NULL, connector TEXT NOT NULL, scope TEXT NOT NULL,
         result TEXT, warnings TEXT, review TEXT, applied TEXT, usage TEXT, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(family_id, revision));
     `);
+    // 0.119: the id of the watch Gemini runs in the background, kept until its answer is in, so a Retry or a restart
+    // collects that answer instead of watching the video again.
+    if (!this.db.prepare('PRAGMA table_info(competitor_video_watches)').all().some(column => column.name === 'interaction')) this.db.exec('ALTER TABLE competitor_video_watches ADD COLUMN interaction TEXT');
+    for (const row of this.db.prepare("SELECT id FROM competitor_video_watches WHERE status='running' AND interaction IS NOT NULL").all()) {
+      this.db.prepare("UPDATE competitor_video_watches SET status='queued', attempts=attempts-1, error=?, updated_at=? WHERE id=?").run('The program restarted while Gemini was watching. It collects Gemini\'s answer by itself; the video is not watched again.', now(), row.id);
+      this.quota.release(row.id);
+    }
     // A watch or roadmap running when the program stopped may already have been charged: it waits for a confirmed retry
     // (NetRetry tries it again by itself within the hour, as for every job a restart cut off).
     for (const table of ['competitor_video_watches', 'competitor_roadmaps']) for (const row of this.db.prepare(`SELECT id FROM ${table} WHERE status='running'`).all()) {
@@ -71,7 +78,9 @@ class VideoWatcher {
     const derived = settings.youtubeDerivedUse?.approved === true;
     const scan = this.db.prepare('SELECT result FROM competitor_scans WHERE family_id=? AND result IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1').get(familyId);
     const result = scan ? JSON.parse(scan.result) : null;
-    const watched = new Set(this.db.prepare("SELECT video_id FROM competitor_video_watches WHERE family_id=? AND video_id IS NOT NULL AND removed_at IS NULL AND status IN ('queued','running','watched')").all(familyId).map(row => row.video_id));
+    // 0.119 (owner 2026-12-05: "why does it show watched on titles I did not watch?"): each video's real state, from its
+    // newest watch (waiting, being watched, watched or failed); before, waiting and running ones were called watched.
+    const states = new Map(this.db.prepare("SELECT video_id, status FROM competitor_video_watches WHERE family_id=? AND video_id IS NOT NULL AND removed_at IS NULL ORDER BY created_at, rowid").all(familyId).map(row => [row.video_id, row.status]));
     const long = family.format !== 'shorts';
     return family.competitors.map(item => {
       const key = competitorKey(item), channel = result?.channels?.find(entry => entry.competitorKey === key);
@@ -81,10 +90,10 @@ class VideoWatcher {
       for (const video of [...nexlev, ...youtube]) {
         if (!video?.videoId || seen.has(video.videoId)) continue;
         seen.add(video.videoId);
-        videos.push({videoId: video.videoId, url: watchUrl(video.videoId), title: video.title || null, sendTitle: video.source === 'nexlev' || derived, views: video.views ?? null, outlierScore: video.outlierScore ?? null, durationSeconds: video.durationSeconds ?? null, source: video.source, watched: watched.has(video.videoId)});
+        videos.push({videoId: video.videoId, url: watchUrl(video.videoId), title: video.title || null, sendTitle: video.source === 'nexlev' || derived, views: video.views ?? null, outlierScore: video.outlierScore ?? null, durationSeconds: video.durationSeconds ?? null, source: video.source, state: states.get(video.videoId) || null, watched: states.get(video.videoId) === 'watched'});
       }
       let ticks = 0;
-      for (const video of videos) if (!video.watched && ticks < per) { video.preTicked = true; ticks++; }
+      for (const video of videos) if (!['queued', 'running', 'watched'].includes(video.state) && ticks < per) { video.preTicked = true; ticks++; }
       return {competitorKey: key, name: channel?.nexlev?.about?.title || (channel?.youtube && !channel.youtube.purged ? channel.youtube.title : null) || item.value, ref: channel?.ref || null, subjects: this.subjectsFor(familyId, key), videos: videos.slice(0, 30)};
     });
   }
@@ -97,6 +106,9 @@ class VideoWatcher {
     return this.store.transaction(() => {
       const family = this.store.family(familyId);
       requireValue(!family.archived, 'Restore this channel family first.', 409);
+      // 0.119 (owner 2026-12-05): no second batch while one is still waiting or being watched; the page holds the button.
+      const active = this.db.prepare("SELECT COUNT(*) AS n FROM competitor_video_watches WHERE family_id=? AND source='link' AND removed_at IS NULL AND status IN ('queued','running')").get(familyId).n;
+      requireValue(!active, `Gemini is still on ${active} video(s) of this channel. Add more when they have finished.`, 409);
       const connector = connectorReference(this.connectors, input.connector, 'gemini', 'Gemini', true);
       const keys = new Set(family.competitors.map(competitorKey)), lists = new Map(this.candidates(familyId).map(channel => [channel.competitorKey, channel]));
       const model = this.settings(familyId).geminiModel, queued = [], skipped = [];
@@ -242,7 +254,7 @@ class VideoWatcher {
     if (!job) return null;
     const family = this.store.family(job.family_id), at = () => now();
     let started = false, uploadNote = null, modelNote = null;
-    live.start(job.id, {room: 'competitors', label: `Watching "${job.title}"`, familyId: family.id, who: job.engine === 'gemini' ? 'Gemini' : 'the AI', steps: 3, plan: ['Preparing the video', job.engine === 'gemini' ? 'Gemini watches it' : 'The AI reads its frames', 'Checking the study']});
+    live.start(job.id, {room: 'competitors', label: `Watching "${job.title}"`, familyId: family.id, who: job.engine === 'gemini' ? 'Gemini' : 'the AI', steps: 3, plan: ['Preparing the video', job.engine === 'gemini' ? 'Gemini watches it' : 'The AI reads its frames', 'Checking the study'], wait: job.engine === 'gemini' ? 'Gemini watches the whole video before it answers, so nothing arrives until it is done; the program checks on it every 5 s.' : null});
     try {
       // The owner's skills for watching competitors direct the watcher (owner decision 2026-11-10: every job by skills).
       const brief = this.store.skillRuntime?.brief?.('competitors.scan', family.id, {text: [job.title, family.niche, job.subjects.join(' ')].join(' '), format: family.format}) || null;
@@ -257,8 +269,11 @@ class VideoWatcher {
         started = true;
         if (job.source === 'file') { live.note(job.id, 'Uploading the file to Gemini (deleted after the answer)'); uploaded = await client.upload(job.file_path); target = {uri: uploaded.uri, mime_type: uploaded.mime_type}; }
         try {
-          live.note(job.id, 'Gemini is watching the video (a long video takes several minutes)');
-          reply = await client.watch({video: target, prompt: `${W.geminiPrompt({video, subjects: job.subjects, measured})}${direction ? `\n\n${direction}` : ''}`, model: job.model || DEFAULT_MODEL, onNote: note => live.note(job.id, note)});
+          live.note(job.id, 'Asking Gemini to watch the video (a long video takes several minutes)');
+          // shortcut: only link watches are collected after a drop; an uploaded file is deleted when the attempt ends, so its retry uploads it again.
+          const keep = job.source === 'link';
+          reply = await client.watch({video: target, prompt: `${W.geminiPrompt({video, subjects: job.subjects, measured})}${direction ? `\n\n${direction}` : ''}`, model: job.model || DEFAULT_MODEL, resume: keep && job.interaction ? JSON.parse(job.interaction) : null,
+            onNote: note => live.note(job.id, note), onStarted: (id, model) => { if (keep) this.db.prepare('UPDATE competitor_video_watches SET interaction=? WHERE id=?').run(JSON.stringify({id, model, at: now()}), job.id); live.note(job.id, `Gemini (${model}) is watching the video`); }});
         } finally { if (uploaded) uploadNote = await client.remove(uploaded.name); }
         this.quota.settle(job.id, {gemini: 1});
         if (reply.model !== (job.model || DEFAULT_MODEL)) { this.db.prepare('UPDATE competitor_video_watches SET model=? WHERE id=?').run(reply.model, job.id); modelNote = `${reply.busy.join(' and ')} ${reply.busy.length > 1 ? 'were' : 'was'} busy, so ${reply.model} watched this video.`; }
@@ -277,11 +292,11 @@ class VideoWatcher {
       const usage = JSON.stringify({...reply.usage, ...(uploadNote ? {cleanup: uploadNote} : {})});
       try {
         const {breakdown, warnings} = W.readBreakdown(W.jsonOf(reply.content), {subjects: job.subjects, duration: measured?.durationSeconds || null});
-        this.db.prepare("UPDATE competitor_video_watches SET status='watched', result=?, warnings=?, measured=?, usage=?, error=NULL, title=CASE WHEN title LIKE 'Video %' AND ?<>'' THEN ? ELSE title END, updated_at=? WHERE id=?")
+        this.db.prepare("UPDATE competitor_video_watches SET status='watched', interaction=NULL, result=?, warnings=?, measured=?, usage=?, error=NULL, title=CASE WHEN title LIKE 'Video %' AND ?<>'' THEN ? ELSE title END, updated_at=? WHERE id=?")
           .run(JSON.stringify(breakdown), JSON.stringify([...warnings, modelNote, uploadNote].filter(Boolean)), measured ? JSON.stringify(measured) : null, usage, breakdown.title, breakdown.title, at(), job.id);
         this.store.event(`Watched "${job.title}" for ${family.name}: ${Object.keys(breakdown.subjects).length} subject(s), ${breakdown.timeline.length} moments`);
       } catch (error) {
-        this.db.prepare("UPDATE competitor_video_watches SET status='quality_failed', error=?, warnings=?, measured=?, usage=?, updated_at=? WHERE id=?").run(error.message, JSON.stringify(error.warnings || []), measured ? JSON.stringify(measured) : null, usage, at(), job.id);
+        this.db.prepare("UPDATE competitor_video_watches SET status='quality_failed', interaction=NULL, error=?, warnings=?, measured=?, usage=?, updated_at=? WHERE id=?").run(error.message, JSON.stringify(error.warnings || []), measured ? JSON.stringify(measured) : null, usage, at(), job.id);
       }
     } catch (error) {
       // 0.118: every model busy (nothing watched or charged): the video goes back in the queue and the whole queue waits
@@ -291,10 +306,14 @@ class VideoWatcher {
         this.holds[job.id] = (this.holds[job.id] || 0) + 1;
         this.holdUntil = Date.now() + HOLD_MS;
         this.quota.release(job.id);
-        this.db.prepare("UPDATE competitor_video_watches SET status='queued', attempts=attempts-1, error=?, updated_at=? WHERE id=?").run(`Gemini is busy (${error.busy.join(', ')}). Nothing was used; this video and the rest of the queue go on by themselves in about ${HOLD_MS / 60000} minutes.`, at(), job.id);
+        this.db.prepare("UPDATE competitor_video_watches SET status='queued', attempts=attempts-1, interaction=NULL, error=?, updated_at=? WHERE id=?").run(`Gemini is busy (${error.busy.join(', ')}). Nothing was used; this video and the rest of the queue go on by themselves in about ${HOLD_MS / 60000} minutes.`, at(), job.id);
         return this.publicWatch(this.row(job.id));
       }
-      const message = error instanceof InputError || error instanceof AiError ? error.message : `The program stopped this watch: ${error?.message || error}`;
+      // 0.119: a lost connection leaves Gemini's watch running at Google: its id stays, and the Retry (or the program, once
+      // the connection is back) collects the answer. Any other end clears it, so a Retry watches afresh.
+      const lost = ['network', 'dropped'].includes(error?.kind) && job.source === 'link' && !!this.db.prepare('SELECT interaction FROM competitor_video_watches WHERE id=?').get(job.id)?.interaction;
+      if (!lost) this.db.prepare('UPDATE competitor_video_watches SET interaction=NULL WHERE id=?').run(job.id);
+      const message = (error instanceof InputError || error instanceof AiError ? error.message : `The program stopped this watch: ${error?.message || error}`) + (lost ? ' Gemini may still be watching it at Google: Retry (or the program, once the connection is back) collects its answer without watching the video again.' : '');
       const nothingUsed = !started || error?.nothingUsed === true;
       if (job.engine === 'gemini') { if (started) this.quota.settle(job.id, {gemini: 1}); else this.quota.release(job.id); }
       else this.db.prepare('UPDATE intelligence_usage SET status=?, reserved_tokens=CASE WHEN ? THEN 0 ELSE reserved_tokens END, updated_at=? WHERE job_id=?').run(nothingUsed ? 'released' : 'unknown', nothingUsed ? 1 : 0, at(), job.id);
@@ -453,7 +472,7 @@ class VideoWatcher {
     const result = row.result ? JSON.parse(row.result) : null;
     return {id: row.id, familyId: row.family_id, competitorKey: row.competitor_key, channel: row.channel, title: row.title, url: row.url, videoId: row.video_id, source: row.source, file: row.source === 'file' ? path.basename(row.file_path || '') : null,
       engine: row.engine, engineLabel: ENGINE_LABEL[row.engine], model: row.model, subjects: JSON.parse(row.subjects), status: row.status, measured: row.measured ? JSON.parse(row.measured) : null,
-      warnings: row.warnings ? JSON.parse(row.warnings) : [], usage: row.usage ? JSON.parse(row.usage) : null, error: row.error, attempts: row.attempts, createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
+      warnings: row.warnings ? JSON.parse(row.warnings) : [], usage: row.usage ? JSON.parse(row.usage) : null, error: row.error, attempts: row.attempts, geminiStartedAt: row.interaction ? JSON.parse(row.interaction).at : null, createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
       hasTranscript: !!row.transcript, summary: result ? {text: result.summary, moments: result.timeline.length, subjects: Object.keys(result.subjects), durationSeconds: result.durationSeconds} : null, ...(full ? {result} : {})};
   }
   publicRoadmap(row) {

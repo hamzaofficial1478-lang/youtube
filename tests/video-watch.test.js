@@ -215,7 +215,10 @@ test('the watcher picks each channel\'s best videos, Gemini watches them once fr
   assert.throws(() => watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{url: 'https://example.com/v'}]}), /YouTube video link/);
   const queued = watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1), competitorKey: keys[0]}, {videoId: vid(5), competitorKey: keys[1]}, {url: 'https://youtu.be/abcdefghijk', title: 'My pick'}]});
   assert.deepEqual(queued, {queued: 3, skipped: 0});
-  assert.throws(() => watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1)}]}), /already watched or is waiting/);
+  // 0.119: no second batch while this channel's queue still runs, and a waiting video is not called watched.
+  assert.throws(() => watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(4)}]}), /still on 3 video/);
+  const waiting = watcher.candidates(family.id)[0].videos.find(video => video.videoId === vid(1));
+  assert.deepEqual([waiting.state, waiting.watched, !!waiting.preTicked], ['queued', false, false]);
   const rows = store.db.prepare('SELECT title, subjects FROM competitor_video_watches ORDER BY created_at, rowid').all();
   assert.deepEqual(rows.map(row => row.title), ['Shells: the first money', `Video ${vid(5)}`, 'My pick']);
   // One at a time, each once.
@@ -236,6 +239,7 @@ test('the watcher picks each channel\'s best videos, Gemini watches them once fr
   const second2 = watcher.state().families[family.id].watches.find(item => item.videoId === vid(5));
   assert.equal(second2.title, 'Why shells became money', 'a title only Gemini saw replaces "Video <id>"');
   assert.ok(watcher.state().families[family.id].candidates[0].videos.find(video => video.videoId === vid(1)).watched);
+  assert.throws(() => watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1)}]}), /already watched or is waiting/);
   // The Gemini allowance is counted; over it, a watch waits as blocked, nothing sent.
   quota.saveSettings({...quota.settings(), geminiHourlyRequestCap: 3});
   watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(3), competitorKey: keys[0]}]});
@@ -429,4 +433,78 @@ test('0.118: the storyboard (with the editing lessons), the story director and t
   assert.deepEqual(input.competitorWatched, {process: 'packaging', channels: ['Rival']});
   assert.match(P.packageMessages(input)[0].content, /COMPETITOR VIDEOS WATCHED/);
   assert.doesNotMatch(P.packageMessages({...input, competitorWatched: undefined})[0].content, /COMPETITOR VIDEOS WATCHED/);
+});
+
+// 0.119 (owner report 2026-12-05: every watch failed "UND_ERR_SOCKET: other side closed", the same words for every
+// error, no progress): Gemini watches in the background and the program checks on it; a dropped check is asked again,
+// errors say what really happened, and a watch Gemini started is collected later instead of being watched twice.
+const socketError = (code, message) => Object.assign(new TypeError('fetch failed'), {cause: {code, message}});
+function backgroundGoogle(script) {
+  const calls = [];
+  const json = data => new Response(JSON.stringify(data), {status: 200, headers: {'content-type': 'application/json'}});
+  const fetch = async (url, options = {}) => {
+    calls.push({url, method: options.method, body: options.body});
+    if (url.endsWith('/v1beta/models?pageSize=50')) return json({models: [{name: 'models/gemini-3.7-flash'}]});
+    if (url.endsWith('/cancel')) return json({});
+    if (url.endsWith('/v1beta/interactions')) return json({id: 'w1', status: 'in_progress'});
+    const step = script.shift() || 'done';
+    if (step === 'drop') throw socketError('UND_ERR_SOCKET', 'other side closed');
+    if (step === 'wait') return json({id: 'w1', status: 'in_progress'});
+    if (step === 'busy') return json({id: 'w1', status: 'failed', errors: [{code: 'UNAVAILABLE', message: 'The model is overloaded'}]});
+    if (step === 'private') return json({id: 'w1', status: 'failed', errors: [{code: 'INVALID_ARGUMENT', message: 'Video is private'}]});
+    return json({id: 'w1', status: 'completed', steps: [{type: 'model_output', content: [{type: 'text', text: JSON.stringify(study(W.SUBJECTS))}]}], usage: {total_tokens: 7}});
+  };
+  return {fetch, calls, posts: () => calls.filter(call => call.method === 'POST' && call.url.endsWith('/interactions')).length};
+}
+
+test('0.119: Gemini watches in the background, dropped checks are asked again and errors name their real cause', async () => {
+  const net = backgroundGoogle(['wait', 'drop', 'drop', 'wait', 'done']), notes = [], started = [];
+  const client = new G.GeminiClient(KEY, net.fetch, {sleep: async () => {}});
+  const reply = await client.ask({video: {uri: 'x'}, prompt: 'p', onNote: note => notes.push(note), onStarted: id => started.push(id)});
+  assert.equal(reply.tokens, 7);
+  assert.equal(JSON.parse(net.calls[0].body).background, true, 'one short request starts the watch');
+  assert.deepEqual(started, ['w1']);
+  assert.ok(net.calls.slice(1).every(call => call.method === 'GET' && call.url.endsWith('/v1beta/interactions/w1')));
+  assert.ok(notes.some(note => /a check on it failed \(2 in a row: The Gemini connection dropped\. The other side closed the connection/.test(note)), notes.join('\n'));
+  // A failed watch says Google's own reason; a busy one goes to the lower-model path, a refused video does not.
+  const busy = new G.GeminiClient(KEY, backgroundGoogle(['busy']).fetch, {sleep: async () => {}});
+  await assert.rejects(busy.ask({video: {uri: 'x'}, prompt: 'p'}), error => error.kind === 'service' && /Google stopped the watch after \d+ s \(UNAVAILABLE\): The model is overloaded/.test(error.message));
+  const priv = new G.GeminiClient(KEY, backgroundGoogle(['private']).fetch, {sleep: async () => {}});
+  await assert.rejects(priv.ask({video: {uri: 'x'}, prompt: 'p'}), error => error.kind === 'rejected' && /refused this video.*Video is private/.test(error.message));
+  // Connection failures in plain words, with how long it ran and the raw code.
+  for (const [code, message, kind, words] of [['UND_ERR_SOCKET', 'other side closed', 'dropped', /^The Gemini connection dropped\. The other side closed the connection .*after \d+ s \(UND_ERR_SOCKET: other side closed\)/],
+    ['ENOTFOUND', 'getaddrinfo ENOTFOUND', 'network', /^Gemini could not be reached from this PC\. This PC could not look up Google's address/],
+    ['ECONNRESET', 'read ECONNRESET', 'dropped', /connection was reset/]]) {
+    await assert.rejects(new G.GeminiClient(KEY, async () => { throw socketError(code, message); }).ask({video: {uri: 'x'}, prompt: 'p'}), error => error.kind === kind && words.test(error.message) && !error.message.includes(KEY), code);
+  }
+  // Too many dropped checks in a row: the error keeps the watch's id so it can be collected later.
+  const lost = backgroundGoogle(Array(20).fill('drop'));
+  await assert.rejects(new G.GeminiClient(KEY, lost.fetch, {sleep: async () => {}}).ask({video: {uri: 'x'}, prompt: 'p'}), error => error.kind === 'dropped' && error.interaction === 'w1');
+});
+
+test('0.119: a watch whose checks dropped is collected on Retry without watching the video twice, and a restart picks it up', async t => {
+  const net = backgroundGoogle(Array(14).fill('drop'));
+  const {store, connectors, quota, intel, skills, family, keys, vid, make} = setup(t, net);
+  const gemini = make('gemini', KEY);
+  const watcher = new VideoWatcher(store, {connectors, quota, intel, ai: null, renders: null, skills, fetch: net.fetch, sleep: async () => {}});
+  watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1), competitorKey: keys[0]}]});
+  const failed = await watcher.processNext();
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /^The Gemini connection dropped\. The other side closed the connection/);
+  assert.match(failed.error, /Gemini may still be watching it at Google: Retry .* collects its answer without watching the video again\./);
+  assert.ok(failed.geminiStartedAt, 'the watch Gemini started is kept');
+  assert.match(failed.error, /could not be reached|connection dropped/i, 'NetRetry tries it again by itself once the connection is back');
+  watcher.retry(failed.id);
+  const done = await watcher.processNext();
+  assert.equal(done.status, 'watched', done.error);
+  assert.equal(net.posts(), 1, 'the video was watched once; the retry only collected the answer');
+  assert.equal(done.geminiStartedAt, null);
+  // A restart while Gemini was watching: the video goes back in line and its answer is collected.
+  watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(3), competitorKey: keys[0]}]});
+  const row = store.db.prepare("SELECT id FROM competitor_video_watches WHERE video_id=?").get(vid(3));
+  store.db.prepare("UPDATE competitor_video_watches SET status='running', attempts=1, interaction=? WHERE id=?").run(JSON.stringify({id: 'w1', model: 'gemini-3.7-flash', at: new Date().toISOString()}), row.id);
+  new VideoWatcher(store, {connectors, quota, intel, ai: null, renders: null, skills, fetch: net.fetch, sleep: async () => {}});
+  const back = store.db.prepare('SELECT status, attempts, error FROM competitor_video_watches WHERE id=?').get(row.id);
+  assert.deepEqual([back.status, back.attempts], ['queued', 0]);
+  assert.match(back.error, /collects Gemini's answer by itself; the video is not watched again/);
 });
