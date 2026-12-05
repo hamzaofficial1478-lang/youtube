@@ -1,6 +1,6 @@
 # YouTube Control Room
 
-Version 0.117.0 - the fixes of the repo audit: the competitor lessons now really reach every room (they never did in the running program), a status check about three times lighter, one way to seek in sound and video files, and one safe download reader; plus Muse as an option in every engine and a narrator found on Fish Audio like your competitors' voice, never cloned.
+Version 0.118.0 - every video gets its own edit: the AI reads each script and suggests the engine, music, pace, transitions, effects, sound and captions that story needs (never a copy of the last video), and you keep the channel's style, take the suggestion or pick your own; competitor videos are now watched even when Google's Gemini is busy (asked again, then a lower model, then the queue waits), and the storyboard, story map and packaging now get the competitor lessons too.
 
 This repository, [hamzaofficial1478-lang/youtube](https://github.com/hamzaofficial1478-lang/youtube), is the program's home: `main` holds the current verified version. The laptop folder (Desktop\YT\youtube) is a working copy that pulls from `main` (`git pull origin main`). Uploading code to GitHub does not run its server.
 

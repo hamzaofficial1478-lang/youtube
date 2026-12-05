@@ -166,6 +166,7 @@ function packageMessages(input) {
     'Thumbnails: 3 variants that differ on purpose (different shot, emotion or angle). Overlay text is 1-3 words that add to the title and never repeat its words; one word may be the accent. Pick the shot by its label from the board: one clear focal point that reads at phone size. Give a frame time in seconds into that shot for video shots (0 for stills). layout: where the words sit (left, right or bottom), away from the focal point.',
     'Description: 2-3 short paragraphs for viewers (no links, no hashtags walls, no timestamps; chapters and credits are added separately). Chapter titles: one short title per given chapter, in order. Tags: up to 12 short tags.',
     'Competitor guidance, when present, lists techniques only; never copy another channel\'s wording or look.',
+    ...(input.competitorWatched ? [require('./watch').WATCHED_LINE] : []),
     'Return JSON only: {"titles": [{"text": string, "why": string}], "thumbnails": [{"text": string, "accent": string, "shot": string, "at": number, "layout": "left"|"right"|"bottom", "concept": string}], "description": string, "chapterTitles": [string], "tags": [string]}.',
   ].join('\n');
   return [{role: 'system', content: system}, {role: 'user', content: JSON.stringify(input)}];

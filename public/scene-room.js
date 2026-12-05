@@ -104,6 +104,7 @@ function sceneRoomView(family) {
     <div class="production-kpis"><div><span>Scenes</span><strong>${manifest ? manifest.sceneCount : '—'}</strong><small>${manifest ? `${sceneClock(manifest.narrationSeconds)} narration` : 'No plan yet'}</small></div>${sceneShotsTile(content, manifest, shots, filled)}<div><span>This channel's AI images ${esc(usage.period)}</span><strong>${money(usage.settledCents + usage.reservedCents)}</strong><small>of ${money(usage.budgetCents)} budget · ${usage.images} image${usage.images === 1 ? '' : 's'}</small></div><div><span>Stock requests this hour (all channels)</span><strong>${quota.pexels.used + quota.pixabay.used}</strong><small>Pexels ${quota.pexels.used}/${quota.pexels.cap} · Pixabay ${quota.pixabay.used}/${quota.pixabay.cap}</small></div></div>
     ${sceneRoad(content, manifest)}
     ${sceneRedrawRequests(content)}
+    ${sceneEditCard(content)}
     <div class="scene-cards">${sceneInputsCard(content)}${manifest ? sceneBatchCard(content, manifest, family) + sceneApprovalCard(content, manifest) : ''}</div>
     ${manifest ? scenePlanCard(content, manifest) : sceneEmptyPlan(content)}`;
 }
@@ -145,6 +146,26 @@ const SCENE_LONG = /^S\d+[A-Z] would hold [\d.]+ s, above the style's [\d.]+ s s
 const sceneFixButtons = manifest => sceneAis().map(ai => action(ai.name, 'scene-fix-long', `${manifest.id}|${ai.id}`, 'primary')).join('');
 // Labels like S33A in a problem jump to their scene on the board.
 const sceneLinked = text => esc(text).replace(/\b(S\d{2,})([A-H])?\b/g, (match, scene) => `<button type="button" class="scene-jump" data-action="scene-goto" data-id="${scene}">${match}</button>`);
+// 0.118 (owner request 2026-12-05: "every story, every script should have its own edit, its own music, sfx, effects and
+// transitions ... suggest which editing would fit, and the user will walk with its own choice or your suggestion").
+function sceneEditCard(content) {
+  const vs = state.videoStyles || {}, own = vs[content.contentId] || {}, options = vs[`family:${content.familyId}`]?.options || [];
+  const channel = options.find(item => item.channel), chosen = own.chosen?.revisionId ? own.chosen : null, s = own.suggestion;
+  const fold = `video-edit-${content.contentId}`, ais = sceneAis();
+  const now = chosen ? `<strong>This video's own edit: ${esc(chosen.name || 'a style')}</strong> · ${chosen.source === 'suggestion' ? 'the suggestion' : 'your pick'}, chosen by ${esc(chosen.by || '')}` : `<strong>Follows the channel's style${channel ? `: ${esc(channel.name)}` : ''}</strong>`;
+  const brief = b => [['Music', b.music], ['Pace', b.pace], ['Energy', b.energy], ['Transitions', (b.transitions || []).join(', ')], ['Picture effects', b.effects], ['Sound effects', b.sound], ['Captions', b.captions]].filter(([, v]) => v).map(([k, v]) => `<li><strong>${k}:</strong> ${esc(v)}</li>`).join('');
+  const suggestion = s ? `<div class="handoff-record"><span>★</span><div><strong>${esc(s.by)} suggests ${esc(s.styleName)}${s.paint ? ` · scenes ${s.paint === 'all' ? 'all painted' : s.paint === 'mix' ? 'mixed 60/40' : 'without paintings'}` : ''}</strong>
+    ${s.why?.length ? `<ul>${s.why.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}<ul>${brief(s.brief || {})}</ul>
+    ${s.different ? `<p><strong>Not like the last videos:</strong> ${esc(s.different)}</p>` : ''}${s.better ? `<p class="hint">Would fit even better, not built yet: ${esc(s.better.engine)}${s.better.look ? ` (${esc(s.better.look)})` : ''}. ${esc(s.better.why)}</p>` : ''}
+    <p class="hint">${s.studied?.length ? `Read the lessons of ${esc(s.studied.join(', '))}. ` : ''}${s.recent ? `Compared with the channel's last ${s.recent} video${s.recent === 1 ? '' : 's'}.` : ''}</p></div></div>` : '';
+  const pick = options.length ? `<label class="inline-pick">Or choose your own <select id="video-style-pick-${esc(content.contentId)}">${options.map(item => `<option value="${esc(item.revisionId)}" ${chosen?.revisionId === item.revisionId ? 'selected' : ''}>${esc(item.name)}${item.channel ? ' (channel)' : ''}</option>`).join('')}</select></label>${action('Use this style', 'scene-edit-own', content.contentId, 'secondary small')}` : '<span class="muted">No approved style fits this channel yet.</span>';
+  const ask = ais.map(ai => action(`${s ? 'Suggest again' : 'Suggest the editing'} with ${ai.name}`, 'scene-edit-suggest', `${content.contentId}|${ai.provider === 'chatgpt' ? 'chatgpt' : 'claude'}`, 'small')).join('') || '<span class="muted">Connect Claude or ChatGPT to get a suggestion.</span>';
+  return `<details class="production-card scene-edit-card" data-keep-open="${esc(fold)}" ${keepOpen.has(fold) || (s && !chosen && own.chosen?.source !== 'channel') ? 'open' : ''}><summary>Editing for this video · ${chosen ? esc(chosen.name || 'its own') : "the channel's style"}</summary>
+    <p class="hint">The AI reads this script, the channel's niche, what it watched in your competitors' videos and the channel's last videos, and suggests the edit this story needs: the engine and look, music, pace, transitions, picture effects, sound and captions, never a copy of the last video. You keep the channel's style, take the suggestion or pick your own. A storyboard already built uses the style it was built with; build it again to use a new choice.</p>
+    <p>${now}</p>${suggestion}
+    <div class="card-actions">${ask}${s ? action('Use the suggestion', 'scene-edit-use', content.contentId) : ''}${chosen ? action("Back to the channel's style", 'scene-edit-channel', content.contentId, 'text-button') : ''}</div>
+    <div class="card-actions">${pick}</div></details>`;
+}
 function sceneInputsCard(content) {
   const busy = content.planJobs.find(job => ['queued', 'running'].includes(job.status) && !job.picture && !job.redesign && !job.redraw);
   // 0.82 (owner review 2026-11-02): once a storyboard is built the buttons say so.
@@ -426,6 +447,14 @@ function sceneRedrawRequests(content) {
 }
 function sceneAction(command, id, button) {
   const content = sceneContent(), manifest = sceneLatest(content);
+  if (command === 'scene-edit-suggest') {
+    const [contentId, ai] = id.split('|'), name = ai === 'chatgpt' ? 'ChatGPT' : 'Claude';
+    return sceneDialog('edit-suggest', `Suggest the editing with ${name}`, `${name.toUpperCase()} · ONE ANSWER · USES ${ai === 'chatgpt' ? 'YOUR CHATGPT PLAN' : 'TOKENS'}`, `<p class="hint">${name} reads the approved script, the niche, the competitor lessons and this channel's last videos, and suggests one approved style with the music, pace, transitions, effects, sound and captions for this story. Nothing changes until you choose.</p><div class="form-grid">${scenePersonField()}</div>`, 'Suggest', {contentId, ai});
+  }
+  if (['scene-edit-use', 'scene-edit-channel', 'scene-edit-own'].includes(command)) {
+    const use = command === 'scene-edit-use' ? 'suggestion' : command === 'scene-edit-channel' ? 'channel' : 'own', revisionId = use === 'own' ? document.getElementById(`video-style-pick-${id}`)?.value : undefined;
+    return sceneDialog('edit-choose', use === 'channel' ? "Keep the channel's style" : use === 'suggestion' ? 'Use the suggested edit' : 'Use this style for this video', 'FREE · THIS VIDEO ONLY', '<p class="hint">Only this video changes; the channel\'s style stays as it is. A storyboard already built goes out of date when the style changes: build it again to use the new edit.</p>' + `<div class="form-grid">${scenePersonField()}</div>`, 'Save', {contentId: id, use, revisionId});
+  }
   const nameAndNote = `<div class="form-grid">${scenePersonField()}<label>Change note <span class="hint">Optional</span><input name="note" maxlength="300"></label></div>`;
   if (command === 'scene-redraw-run') {
     const [requestId, ai] = id.split('|'), request = (content.redrawRequests || []).find(item => item.id === requestId), name = ai === 'chatgpt' ? 'ChatGPT' : 'Claude';
@@ -644,6 +673,8 @@ document.getElementById('scene-form').addEventListener('submit', event => {
     if (kind === 'redraw') { await api(`/api/scene-manifests/${data.manifestId}/redraw-undesigned`, {requestedBy: person, connector: sceneConnectorRef(value('connector')), expectedRevision: sceneLatest(content).revision}); message = 'Drawings queued. They arrive as a new plan revision.'; return; }
     if (kind === 'shot-picture') { await api(`/api/scene-manifests/${data.manifestId}/shot-picture`, {shotId: data.shotId, describe: value('describe'), size: value('size'), replace: checked('replace'), requestedBy: person, connector: sceneConnectorRef(value('connector')), expectedRevision: sceneLatest(content).revision}); message = 'Picture queued. It arrives as a new plan revision.'; return; }
     if (kind === 'redraw-run') { const result = await api(`/api/redraw-requests/${data.requestId}/run`, {ai: data.ai, requestedBy: person}); message = `${data.ai === 'chatgpt' ? 'ChatGPT' : 'Claude'} is drawing ${result.request.shots.filter(shot => shot.state === 'sent' && shot.jobId === result.job?.id).map(shot => shot.label).join(', ')} again. Watch it under the storyboard.${result.request.waiting ? ` ${result.request.waiting} more wait here for a second press.` : ''}`; return result; }
+    if (kind === 'edit-suggest') { await api(`/api/content/${data.contentId}/video-style/suggest`, {requestedBy: person, ai: data.ai}); message = 'Suggestion ready. Read it, then use it, keep the channel\'s style or pick your own.'; return; }
+    if (kind === 'edit-choose') { await api(`/api/content/${data.contentId}/video-style`, {chosenBy: person, use: data.use, ...(data.revisionId ? {revisionId: data.revisionId} : {})}); message = 'Saved for this video.'; return; }
     if (kind === 'redraw-dismiss') return api(`/api/redraw-requests/${data.requestId}/dismiss`, {dismissedBy: person});
     if (kind === 'change-shot') { await api(`/api/scene-manifests/${data.manifestId}/change-shot`, {label: data.label, ask: value('ask'), requestedBy: person, connector: sceneConnectorRef(value('connector')), expectedRevision: sceneLatest(content).revision}); message = 'Change queued. Watch it live above; the new drawing arrives as a new plan revision.'; return; }
     if (kind === 'redesign') { await api(`/api/scene-manifests/${data.manifestId}/redesign-frame`, {shotId: data.shotId, reason: value('reason'), requestedBy: person, connector: sceneConnectorRef(value('connector')), expectedRevision: sceneLatest(content).revision}); message = 'Redesign queued. The new design arrives as a new plan revision.'; return; }

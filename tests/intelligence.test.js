@@ -39,7 +39,7 @@ function fakeNetwork({claudeContent = null, claudeUsage = {prompt_tokens: 3000, 
       const index = Math.max(0, channelIds.indexOf(id));
       switch (target.pathname) {
         case '/api/external/channels/about': return json({channelId: target.searchParams.get('forUsername') ? channelIds[2] : id, title: `Channel ${index + 1}`, subscriberCount: '1.2M'});
-        case '/api/external/channels/videos': return json({videos: Array.from({length: 6}, (_, n) => ({videoId: vid(index * 10 + n), title: `Ancient money story number ${index}-${n}`, publishedAt: new Date(Date.UTC(2026, 8, 1 + n * 4)).toISOString(), lengthSeconds: n === 5 ? 50 : 600 + n * 30, viewCount: String(10000 * (n + 1))}))});
+        case '/api/external/channels/videos': return json({videos: Array.from({length: 6}, (_, n) => ({videoId: vid(index * 10 + n), title: `Ancient money story number ${index}-${n}`, publishedAt: new Date(Date.now() - (40 - n * 4) * 86400000).toISOString(), lengthSeconds: n === 5 ? 50 : 600 + n * 30, viewCount: String(10000 * (n + 1))}))});
         case '/api/external/channels/outliers': return json({data: {outliers: [{videoId: vid(index * 10 + 2), title: `Ancient money story number ${index}-2`, outlierScore: '4.5', views: '1.1M', duration: 'PT12M30S'}]}});
         case '/api/external/videos/bulk-transcript': return json({data: JSON.parse(options.body).videoIds.map(videoId => ({videoId, transcript: [{text: TRANSCRIPT}, {text: 'and every tally told a story'}]}))});
         case '/api/external/niche-overview/analyze': return json({data: {niche: 'Economic history explainers', summary: 'Story-led channels about how money began.', targetAudience: 'Curious adults', competition: 'medium'}});

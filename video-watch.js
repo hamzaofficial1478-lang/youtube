@@ -31,12 +31,12 @@ const VIDEO = /\.(mp4|m4v|mov|mkv|webm|avi)$/i;
 const ACTIVE = ['queued', 'running'];
 const RETRYABLE = ['failed', 'interrupted', 'quality_failed', 'blocked_budget', 'blocked_quota', 'stale'];
 const PER_SHEET = 9, TOKENS_PER_SHEET = 1700, PROMPT_TOKENS = 8000, ANSWER_TOKENS = 32000, ROADMAP_ANSWER = 32000;
-const TRANSCRIPT_CHARS = 60000, MAX_FILE = 2 * 1024 ** 3;
+const TRANSCRIPT_CHARS = 60000, MAX_FILE = 2 * 1024 ** 3, HOLD_MS = 5 * 60000;
 const ENGINE_LABEL = {gemini: 'Gemini (picture and sound)', frames: 'frames and transcript'};
 
 class VideoWatcher {
   constructor(store, {connectors, quota, intel, ai, renders, skills = null, watchDir = null, fetch: fetchImpl = fetch, sleep} = {}) {
-    Object.assign(this, {store, db: store.db, connectors, quota, intel, ai, renders, skills, fetch: fetchImpl, sleep});
+    Object.assign(this, {store, db: store.db, connectors, quota, intel, ai, renders, skills, fetch: fetchImpl, sleep, holds: {}});
     this.watchDir = watchDir || path.join(store.artifactRoot || require('node:os').tmpdir(), 'watches');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS competitor_video_watches(id TEXT PRIMARY KEY, family_id TEXT NOT NULL REFERENCES families(id), competitor_key TEXT, channel TEXT, title TEXT NOT NULL, url TEXT, video_id TEXT,
@@ -181,6 +181,8 @@ class VideoWatcher {
   // ------------------------------------------------------------ watching
   // One video at a time: Gemini's free plans allow few requests a minute, and the AI's family budget is reserved first.
   claim() {
+    // 0.118: while Gemini is busy for every model, the queue waits instead of failing video after video.
+    if (Date.now() < (this.holdUntil || 0)) return null;
     return this.store.transaction(() => {
       if (this.db.prepare("SELECT 1 FROM competitor_video_watches WHERE status='running'").get()) return null;
       const row = this.db.prepare("SELECT * FROM competitor_video_watches WHERE status='queued' AND removed_at IS NULL ORDER BY created_at, rowid LIMIT 1").get();
@@ -239,7 +241,7 @@ class VideoWatcher {
     const job = this.claim();
     if (!job) return null;
     const family = this.store.family(job.family_id), at = () => now();
-    let started = false, uploadNote = null;
+    let started = false, uploadNote = null, modelNote = null;
     live.start(job.id, {room: 'competitors', label: `Watching "${job.title}"`, familyId: family.id, who: job.engine === 'gemini' ? 'Gemini' : 'the AI', steps: 3, plan: ['Preparing the video', job.engine === 'gemini' ? 'Gemini watches it' : 'The AI reads its frames', 'Checking the study']});
     try {
       // The owner's skills for watching competitors direct the watcher (owner decision 2026-11-10: every job by skills).
@@ -256,10 +258,11 @@ class VideoWatcher {
         if (job.source === 'file') { live.note(job.id, 'Uploading the file to Gemini (deleted after the answer)'); uploaded = await client.upload(job.file_path); target = {uri: uploaded.uri, mime_type: uploaded.mime_type}; }
         try {
           live.note(job.id, 'Gemini is watching the video (a long video takes several minutes)');
-          reply = await client.ask({video: target, prompt: `${W.geminiPrompt({video, subjects: job.subjects, measured})}${direction ? `\n\n${direction}` : ''}`, model: job.model || DEFAULT_MODEL});
+          reply = await client.watch({video: target, prompt: `${W.geminiPrompt({video, subjects: job.subjects, measured})}${direction ? `\n\n${direction}` : ''}`, model: job.model || DEFAULT_MODEL, onNote: note => live.note(job.id, note)});
         } finally { if (uploaded) uploadNote = await client.remove(uploaded.name); }
         this.quota.settle(job.id, {gemini: 1});
-        reply = {content: reply.text, usage: {gemini: reply.tokens, requests: client.requests, model: reply.model}};
+        if (reply.model !== (job.model || DEFAULT_MODEL)) { this.db.prepare('UPDATE competitor_video_watches SET model=? WHERE id=?').run(reply.model, job.id); modelNote = `${reply.busy.join(' and ')} ${reply.busy.length > 1 ? 'were' : 'was'} busy, so ${reply.model} watched this video.`; }
+        reply = {content: reply.text, usage: {gemini: reply.tokens, requests: client.requests, model: reply.model, busy: reply.busy}};
       } else {
         let messages = W.frameMessages({video, subjects: job.subjects, measured, transcript: transcript ? W.transcriptLines(transcript, TRANSCRIPT_CHARS) : '', sheets: sheets.map(sheet => ({times: sheet.times, data: fs.readFileSync(sheet.file).toString('base64')}))});
         if (brief) messages = Direct.withDirection(messages, brief.prompt);
@@ -275,12 +278,22 @@ class VideoWatcher {
       try {
         const {breakdown, warnings} = W.readBreakdown(W.jsonOf(reply.content), {subjects: job.subjects, duration: measured?.durationSeconds || null});
         this.db.prepare("UPDATE competitor_video_watches SET status='watched', result=?, warnings=?, measured=?, usage=?, error=NULL, title=CASE WHEN title LIKE 'Video %' AND ?<>'' THEN ? ELSE title END, updated_at=? WHERE id=?")
-          .run(JSON.stringify(breakdown), JSON.stringify(uploadNote ? [...warnings, uploadNote] : warnings), measured ? JSON.stringify(measured) : null, usage, breakdown.title, breakdown.title, at(), job.id);
+          .run(JSON.stringify(breakdown), JSON.stringify([...warnings, modelNote, uploadNote].filter(Boolean)), measured ? JSON.stringify(measured) : null, usage, breakdown.title, breakdown.title, at(), job.id);
         this.store.event(`Watched "${job.title}" for ${family.name}: ${Object.keys(breakdown.subjects).length} subject(s), ${breakdown.timeline.length} moments`);
       } catch (error) {
         this.db.prepare("UPDATE competitor_video_watches SET status='quality_failed', error=?, warnings=?, measured=?, usage=?, updated_at=? WHERE id=?").run(error.message, JSON.stringify(error.warnings || []), measured ? JSON.stringify(measured) : null, usage, at(), job.id);
       }
     } catch (error) {
+      // 0.118: every model busy (nothing watched or charged): the video goes back in the queue and the whole queue waits
+      // 5 minutes, at most 4 times; then it waits for the owner's Retry with the reason.
+      // A hold is not one of the owner's attempts (Retry stays possible afterwards).
+      if (job.engine === 'gemini' && error?.busy?.length && (this.holds[job.id] || 0) < 4) {
+        this.holds[job.id] = (this.holds[job.id] || 0) + 1;
+        this.holdUntil = Date.now() + HOLD_MS;
+        this.quota.release(job.id);
+        this.db.prepare("UPDATE competitor_video_watches SET status='queued', attempts=attempts-1, error=?, updated_at=? WHERE id=?").run(`Gemini is busy (${error.busy.join(', ')}). Nothing was used; this video and the rest of the queue go on by themselves in about ${HOLD_MS / 60000} minutes.`, at(), job.id);
+        return this.publicWatch(this.row(job.id));
+      }
       const message = error instanceof InputError || error instanceof AiError ? error.message : `The program stopped this watch: ${error?.message || error}`;
       const nothingUsed = !started || error?.nothingUsed === true;
       if (job.engine === 'gemini') { if (started) this.quota.settle(job.id, {gemini: 1}); else this.quota.release(job.id); }

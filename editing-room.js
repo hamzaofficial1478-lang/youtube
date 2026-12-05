@@ -105,7 +105,7 @@ function describeOp(op, timeline, drawn) {
   }
 }
 // The editor's messages: the operations, the rules of this style, the edit as data and the drawings it may change.
-function commandMessages({payload, drawn, spec, focus, ask, audio = null, skills = null, guidance = null, cap = 20, feel = {}, channel = null, lessons = null, retry = null}) {
+function commandMessages({payload, drawn, spec, focus, ask, audio = null, skills = null, guidance = null, cap = 20, feel = {}, channel = null, lessons = null, retry = null, videoEdit = null}) {
   const fps = payload.fps, secs = frames => Math.round(frames / fps * 100) / 100;
   const kindOf = clip => (drawn.clips[clip.id]?.designed ? 'designed' : drawn.clips[clip.id] ? 'drawn' : clip.mediaType === 'image' ? 'still' : 'footage');
   const edit = {fps, seconds: secs(payload.totalFrames), format: payload.format, scenes: payload.scenes.map(scene => ({id: scene.id, label: scene.label, purpose: scene.purpose, at: secs(scene.startFrame)})),
@@ -163,6 +163,7 @@ function commandMessages({payload, drawn, spec, focus, ask, audio = null, skills
     // 0.114: the competitor videos the program watched, by the subjects the owner ticked for each channel.
     ...(lessons?.editing ? [`COMPETITOR EDITING (what the program saw in the competitors' videos: their pacing, cuts, transitions, captions and effects, and their measured rhythm): ${JSON.stringify(lessons.editing)}. Edit with that energy and those techniques where they serve this story (name the channel in a change's reason when you follow one); make at least 70% of the choices your own.`] : []),
     ...(lessons?.sound ? [`COMPETITOR SOUND (their music and sound effects): ${JSON.stringify(lessons.sound)}`] : []),
+    ...(videoEdit ? [`${require('./video-style').VIDEO_EDIT_LINE} videoEdit: ${JSON.stringify(videoEdit)}`] : []),
     ...(retry ? [require('./direct').retryText(retry)] : []),
     ...(drawn.kit?.length ? [`THE VIDEO'S OWN KIT (use "kit:<id>" where a prop, set or outfit name goes): ${JSON.stringify(drawn.kit)}`] : []),
     ...(drawn.world ? [`THE VIDEO'S WORLD: ${JSON.stringify(drawn.world)} - every place, object and costume belongs to it.`] : []),
@@ -378,11 +379,17 @@ class EditingRoom {
     }));
     return {
       alignment,
-      edit: {fps: inputs.spec.canvas.frameRate, narrationSeconds, sentences: alignment.sentences, format: inputs.scope.format, spec: inputs.spec, assets, variants, grammar: videoGrammar, delivery: this.deliveryFor(inputs), lessons: this.lessons(inputs.family.id), ...(inputs.payload.direction?.palette?.accent ? {accent: inputs.payload.direction.palette.accent} : {}), pauses: analysis.pauses || [], locale: inputs.family.primaryLocale, measured: inputs.scope.narration.words || null,
+      edit: {fps: inputs.spec.canvas.frameRate, narrationSeconds, sentences: alignment.sentences, format: inputs.scope.format, spec: inputs.spec, assets, variants, grammar: videoGrammar, delivery: this.deliveryFor(inputs), lessons: this.videoLessons(inputs), ...(inputs.payload.direction?.palette?.accent ? {accent: inputs.payload.direction.palette.accent} : {}), pauses: analysis.pauses || [], locale: inputs.family.primaryLocale, measured: inputs.scope.narration.words || null,
         scenes: inputs.payload.scenes.map(scene => ({id: scene.id, label: scene.label, purpose: scene.purpose, ...(scene.transition ? {transition: scene.transition} : {}), onScreenText: scene.onScreenText, direction: scene.direction, sentenceStart: scene.sentenceStart, sentenceEnd: scene.sentenceEnd, shots: scene.shots.map(shot => ({id: shot.id, label: shot.label, motion: shot.motion, source: shot.source, ...(shot.cue ? {cue: shot.cue} : {})}))}))},
     };
   }
   // 0.114: what the channel's watched competitor videos teach the edit (by the subjects ticked for each channel).
+  // 0.118: the edit the owner chose for this video leads: its energy and transitions come before the competitors'.
+  videoLessons(inputs) {
+    const lessons = this.lessons(inputs.family.id), edit = this.store.videoStyle?.(inputs.manifestRow?.content_id)?.brief;
+    if (!edit) return lessons;
+    return {...(lessons || {}), label: "this video's chosen edit", energy: edit.energy === 'steady' ? lessons?.energy || null : edit.energy, transitions: [...new Set([...(edit.transitions || []), ...(lessons?.transitions || [])])], channels: lessons?.channels || []};
+  }
   lessons(familyId, process = 'editing') { try { return this.store.competitorLessons?.(familyId, process) || null; } catch { return null; } }
   // Approved skills that apply to editing for this family, recorded with every edit for provenance.
   skillsInForce(familyId) {
@@ -950,7 +957,7 @@ class EditingRoom {
     const earlier = kind === 'ask' ? [] : this.db.prepare("SELECT kind, status, explain, ask FROM edit_commands WHERE content_id=? AND kind IN ('polish','edit-with') AND status IN ('applied','discarded','stale','proposed') ORDER BY created_at DESC LIMIT 3").all(timeline.content_id);
     const retry = earlier.length ? {attempt: earlier.length + 1, kept: earlier[0].status === 'applied', ...(input.text ? {feedback: String(input.text).slice(0, 1500)} : {}), earlier: earlier.map(item => ({what: item.kind, outcome: item.status === 'applied' ? 'the owner applied it' : item.status === 'discarded' ? 'the owner discarded it' : item.status, explain: String(item.explain || '').slice(0, 600)}))} : null;
     const lessons = {editing: this.lessons(family.id, 'editing'), sound: this.lessons(family.id, 'sound')};
-    const cap = opsCap(payload, polish), drawn = drawnNow, messages = commandMessages({payload, drawn, spec: state.inputs.spec, focus, ask, audio, skills: skillBrief?.prompt || null, guidance, cap, feel, channel: this.store.brainProvider?.(family.id, timeline.content_id, 6000) || null, lessons, retry});
+    const cap = opsCap(payload, polish), drawn = drawnNow, messages = commandMessages({payload, drawn, spec: state.inputs.spec, focus, ask, audio, skills: skillBrief?.prompt || null, guidance, cap, feel, channel: this.store.brainProvider?.(family.id, timeline.content_id, 6000) || null, lessons, retry, videoEdit: this.store.videoStyle?.(timeline.content_id)?.brief || null});
     const maxTokens = answerTokens(cap, polish), reserve = messageTokenUpperBound(messages) + maxTokens, key = `editcmd:${randomUUID()}`, commandId = randomUUID();
     this.store.transaction(() => {
       // 0.108: one editing task at a time for a video (the request is recorded before anything is sent).
