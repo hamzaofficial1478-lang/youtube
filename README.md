@@ -1,6 +1,6 @@
 # YouTube Control Room
 
-Version 0.119.0 - competitor videos are now watched even when the connection drops: Gemini watches in the background and the program checks on it every few seconds, so a dropped line no longer loses the watch, and a Retry collects the answer instead of watching the video twice. Each video shows its real state (waiting, being watched, watched, failed), the Watch button stays off while a queue runs, the Competitors page shows what is happening, what is done and what still waits, and every error says what really happened.
+Version 0.120.0 - when the hourly Gemini allowance is used up, the competitor watch queue now waits for the next hour and goes on by itself, instead of blocking every waiting video for a Retry; a watch collected after a drop or a restart counts once. See docs/COMPETITOR-INTELLIGENCE.md.
 
 This repository, [hamzaofficial1478-lang/youtube](https://github.com/hamzaofficial1478-lang/youtube), is the program's home: `main` holds the current verified version. The laptop folder (Desktop\YT\youtube) is a working copy that pulls from `main` (`git pull origin main`). Uploading code to GitHub does not run its server.
 

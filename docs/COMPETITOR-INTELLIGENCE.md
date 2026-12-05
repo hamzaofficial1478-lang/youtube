@@ -211,3 +211,11 @@ Owner report 2026-12-05: titles not chosen showed "watched", the Watch button co
 
 **Real causes.** A connection failure says what happened in plain words (the other side closed it, it was reset, Google took too long, this PC could not look up Google's address, the connection was refused, the secure connection was not trusted), how long it ran and the raw code. "The Gemini connection dropped" (it was made, then lost) is told apart from "Gemini could not be reached" (never made). A watch Google itself stopped shows Google's code and message.
 
+## A used-up allowance waits for the next hour (0.120)
+
+Owner report 2026-12-05: many watches showed "Blocked by data cap".
+
+**Why.** "Gemini watches an hour" under Data caps (default 20) is the program's own allowance, counted per UTC hour. Every watch Gemini started counts, also one that failed or dropped. Before 0.119 a dropped watch was run again by the automatic retry, each run a new unit, so a few drops used the hour. Once it was used up, each waiting video in turn was marked blocked and needed a Retry.
+
+**Now.** Over the allowance the video stays waiting with a note saying how many watches started this hour and when the queue goes on. Gemini's queue waits and is checked again every minute, so it continues at the next hour, or as soon as you raise the allowance. Watches of your own files by Claude or ChatGPT are not held. Collecting the answer of a watch Gemini already started (after a drop or a restart) takes no new unit. Videos an older version blocked go back in the queue at the next start; nothing of them was sent.
+

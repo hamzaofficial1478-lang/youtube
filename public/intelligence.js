@@ -181,6 +181,7 @@ function watchProgress(vision, titleOf) {
   const total = count('watched') + (running ? 1 : 0) + waiting.length + failed;
   return `<div class="watch-progress" aria-live="polite"><p>${parts}</p>${intelMeter(count('watched') + failed, total, false)}
     ${running ? `<p><strong>Now:</strong> ${esc(titleOf(running))}${running.geminiStartedAt ? ` <small class="muted">· Gemini started watching ${esc(date(running.geminiStartedAt))}</small>` : ''}</p>${live ? liveBlock(live, {preview: false}) : ''}` : ''}
+    ${!running && waiting[0]?.error ? `<p class="inline-warning">${esc(waiting[0].error)}</p>` : ''}
     ${waiting.length ? `<p class="hint">Next in line: ${waiting.slice(0, 5).map((item, k) => `${k + 1}. ${esc(titleOf(item))}`).join(' · ')}${waiting.length > 5 ? ` and ${waiting.length - 5} more` : ''}. One video at a time; the next starts by itself when one ends.</p>` : ''}</div>`;
 }
 function watchCard(family) {

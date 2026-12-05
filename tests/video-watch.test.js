@@ -240,18 +240,24 @@ test('the watcher picks each channel\'s best videos, Gemini watches them once fr
   assert.equal(second2.title, 'Why shells became money', 'a title only Gemini saw replaces "Video <id>"');
   assert.ok(watcher.state().families[family.id].candidates[0].videos.find(video => video.videoId === vid(1)).watched);
   assert.throws(() => watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(1)}]}), /already watched or is waiting/);
-  // The Gemini allowance is counted; over it, a watch waits as blocked, nothing sent.
+  // 0.120: over this program's hourly Gemini allowance the queue waits for the next hour (nothing sent); the video stays in line.
   quota.saveSettings({...quota.settings(), geminiHourlyRequestCap: 3});
   watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(3), competitorKey: keys[0]}]});
   const before = net.calls.length;
   assert.equal(await watcher.processNext(), null);
   assert.equal(net.calls.length, before);
-  assert.equal(store.db.prepare("SELECT status FROM competitor_video_watches WHERE video_id=?").get(vid(3)).status, 'blocked_quota');
-  // A refusal Gemini answers is a plain failure with its reason; a lost connection is retried by NetRetry later.
+  const inLine = store.db.prepare("SELECT id, status, error FROM competitor_video_watches WHERE video_id=?").get(vid(3));
+  assert.equal(inLine.status, 'queued', 'not blocked for a Retry');
+  assert.match(inLine.error, /allowance \(3 watches an hour\) is used up: 3 watches started this hour, and every watch Gemini started counts.*go on by themselves at .*Data caps/);
+  assert.ok(watcher.holdUntil > Date.now() && watcher.holdUntil <= Date.now() + 60000, 'checked again within a minute');
+  assert.equal(await watcher.processNext(), null);
+  // A video an older version blocked goes back in line at the next start.
+  store.db.prepare("UPDATE competitor_video_watches SET status='blocked_quota' WHERE id=?").run(inLine.id);
   const refused = google({status: 403});
   const watcher2 = new VideoWatcher(store, {connectors, quota, intel, ai: null, renders: null, skills, fetch: refused.fetch});
+  assert.equal(store.db.prepare('SELECT status FROM competitor_video_watches WHERE id=?').get(inLine.id).status, 'queued');
+  // Raised under Data caps, it goes on; a refusal Gemini answers is a plain failure with its reason.
   quota.saveSettings({...quota.settings(), geminiHourlyRequestCap: 20});
-  watcher2.retry(store.db.prepare("SELECT id FROM competitor_video_watches WHERE video_id=?").get(vid(3)).id);
   const failed = await watcher2.processNext();
   assert.equal(failed.status, 'failed');
   assert.match(failed.error, /Gemini refused the API key/);
@@ -498,13 +504,16 @@ test('0.119: a watch whose checks dropped is collected on Retry without watching
   const done = await watcher.processNext();
   assert.equal(done.status, 'watched', done.error);
   assert.equal(net.posts(), 1, 'the video was watched once; the retry only collected the answer');
+  assert.equal(quota.summary().gemini.used, 1, '0.120: collecting the answer takes no new unit of the hourly allowance');
   assert.equal(done.geminiStartedAt, null);
   // A restart while Gemini was watching: the video goes back in line and its answer is collected.
   watcher.queue(family.id, {requestedBy: 'Hasnain', connector: gemini, videos: [{videoId: vid(3), competitorKey: keys[0]}]});
   const row = store.db.prepare("SELECT id FROM competitor_video_watches WHERE video_id=?").get(vid(3));
   store.db.prepare("UPDATE competitor_video_watches SET status='running', attempts=1, interaction=? WHERE id=?").run(JSON.stringify({id: 'w1', model: 'gemini-3.7-flash', at: new Date().toISOString()}), row.id);
+  quota.reserve(row.id, {gemini: 1});
   new VideoWatcher(store, {connectors, quota, intel, ai: null, renders: null, skills, fetch: net.fetch, sleep: async () => {}});
   const back = store.db.prepare('SELECT status, attempts, error FROM competitor_video_watches WHERE id=?').get(row.id);
   assert.deepEqual([back.status, back.attempts], ['queued', 0]);
   assert.match(back.error, /collects Gemini's answer by itself; the video is not watched again/);
+  assert.equal(quota.summary().gemini.used, 2, 'the watch Gemini started still counts once after a restart');
 });
